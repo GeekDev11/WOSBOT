@@ -43,7 +43,8 @@ def _merge(previous, current):
 
 
 def _volatile(path):
-    return path.rsplit(".", 1)[-1] in EXCLUDED_CHANGE_KEYS
+    leaf = path.rsplit(".", 1)[-1].lower()
+    return leaf in EXCLUDED_CHANGE_KEYS or leaf.endswith(("_checked_at", "_cached_at", "_fetched_at", "_updated_at"))
 
 
 def save_observation(chief_id, payload, *, source="whiteoutstats", observed_at=None, path=DB_PATH, changes_out=None):

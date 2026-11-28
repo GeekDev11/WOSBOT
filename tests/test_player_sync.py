@@ -704,9 +704,10 @@ class FakeMessage:
         self.embeds = [embed]
         self.deleted_after = None
 
-    async def edit(self, embed, attachments=None):
+    async def edit(self, embed, attachments=None, view=None):
         self.embeds.append(embed)
         self.attachments = attachments
+        self.view = view
 
     async def delete(self, delay=None):
         self.deleted_after = delay
@@ -764,8 +765,9 @@ def test_results_replace_the_progress_message(run_dbs):
     asyncio.run(reporter.finish(result))
     message = found[555].sent[0]
     assert len(found[555].sent) == 1
-    assert message.text.startswith("Checked `2` of 2 members.\n\n**Members with recorded changes:** 1")
-    assert "Alpha2" in message.text and message.attachments
+    assert message.text == "Checked `2` of 2 members."
+    assert any(field.name == "Progression" for field in message.embeds[-1].fields)
+    assert message.attachments is None
     assert message.deleted_after is None and not message.embeds[-1].footer.text
 
 
@@ -1326,9 +1328,10 @@ def test_transfer_notes_come_first_in_the_sync_log(run_dbs):
     asyncio.run(reporter.finish(result))
     text = found[555].sent[0].text
     assert text.startswith("Checked `2` of 2 members.")
-    assert "`1` Alpha moved to State 456 and was removed from the alliance" in text
-    assert "Bravo: Name Bravo → Bravo2" in text
-    assert text.index("State transfers") < text.index("Members with recorded changes")
+    fields = found[555].sent[0].embeds[-1].fields
+    assert fields[0].name == "State transfers"
+    assert "`1` Alpha moved to State 456 and was removed from the alliance" in fields[0].value
+    assert any(field.name == "Progression" for field in fields)
 
 
 def _removals(monkeypatch, removed=None):
@@ -1549,7 +1552,7 @@ def test_categorized_sync_report():
             (1, "Alpha", "heroes[0].level", 70, 80)]
     text = "\n".join(sync.report_summary(rows))
     assert "Net +30" in text and "Net +5" in text
-    assert "Heroes" in text and "recorded changes:** 2" in text
+    assert "Heroes" in text and "Members updated:** 2" in text
     assert b"Heroes" in sync.report_csv(rows)
 
 
@@ -1570,3 +1573,18 @@ def test_sync_detail_report_storage(tmp_path, monkeypatch):
     assert result[:4] == (10, 20, 30, "Wolves")
     assert sync.json.loads(result[4]) == [list(rows[0])]
     assert sync.load_detail_report(999) is None
+
+
+def test_sync_report_filters_technical_fields_and_duplicate_gear():
+    rows = [(1, "Alpha", "troops_checked_at", 1, 2),
+            (1, "Alpha", "heroes[0].gear[0].enhancement_level", 75, 79),
+            (1, "Alpha", "heroes[0].gear[0].gear_level", 75, 79),
+            (1, "Alpha", "troops[2].tier", 11, 12)]
+    clean = sync.clean_report_rows(rows)
+    assert len(clean) == 2
+    assert b"troops_checked_at" not in sync.report_csv(rows)
+    assert sync.report_display_value("Furnace", 72) == "FC 8 - 2"
+    assert sync.report_display_value("troops[2].tier", 12) == "T12"
+    path = sync.report_path("heroes[0].gear[0].enhancement_level",
+                            {"heroes": [{"name": "Gregory", "gear": [{"slot": "Gloves"}]}]})
+    assert sync.report_label(path) == "Gregory · Gloves · Enhancement"

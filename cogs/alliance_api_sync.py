@@ -3,6 +3,7 @@ import asyncio
 import csv
 import io
 import json
+import re
 import logging
 import sqlite3
 import threading
@@ -710,7 +711,7 @@ async def _sync_member(fetch, profile, fid, alliance, take_slot, sleep, result, 
             player = answer.payload.get("player", {})
             name = str(player.get("nick_name") or fid)[:NAME_LENGTH] if isinstance(player, dict) else str(fid)
             rows = result.report_rows.setdefault(str(alliance), [])
-            rows.extend((fid, name, path, old, new) for path, old, new in observed
+            rows.extend((fid, name, report_path(path, answer.payload), old, new) for path, old, new in observed
                         if report_category(path) != "Other" and path not in {
                             "player.power", "player.nick_name", "player.furnace_level",
                             "player.kid", "player.avatar_url"})
@@ -968,9 +969,42 @@ def paused_embed(name, done, total, lines) -> discord.Embed:
     return _sync_log_embed(name, "\n".join(text), theme.emColor1)
 
 
+def report_path(path, payload):
+    """Resolve names from the same response, never from a later API lookup."""
+    def named(match):
+        section, index = match.group(1), int(match.group(2))
+        records = payload.get(section)
+        if not isinstance(records, list) or index >= len(records) or not isinstance(records[index], dict):
+            return match.group(0)
+        row = records[index]
+        label = row.get("name") or row.get("kind") or row.get("type") or row.get("slot")
+        if not isinstance(label, str) or not label.strip():
+            return match.group(0)
+        label = re.sub(r"[\[\]\r\n]", "", label)[:60]
+        return f"{section}[{index}:{label}]"
+    path = re.sub(r"^(heroes|troops|chief_gear)\[(\d+)\]", named, path)
+    match = re.match(r"^heroes\[(\d+)(?::[^\]]+)?\]\.gear\[(\d+)\]", path)
+    if match:
+        heroes = payload.get("heroes")
+        if isinstance(heroes, list) and int(match[1]) < len(heroes):
+            hero = heroes[int(match[1])]
+            gear = hero.get("gear") if isinstance(hero, dict) else None
+            if isinstance(gear, list) and int(match[2]) < len(gear):
+                piece = gear[int(match[2])]
+                label = (piece.get("name") or piece.get("slot")) if isinstance(piece, dict) else None
+                if isinstance(label, str) and label.strip():
+                    label = re.sub(r"[\[\]\r\n]", "", label)[:60]
+                    path = path[:match.end()-1] + ":" + label + path[match.end()-1:]
+    return path
+
+
 def report_category(path):
     key = path.lower()
     leaf = key.rsplit(".", 1)[-1]
+    if leaf.endswith(("_checked_at", "_cached_at", "_fetched_at", "_updated_at")) or leaf in {"cached_at", "timestamp", "age_seconds"}:
+        return "Other"
+    if key == "api data unavailable":
+        return "Diagnostics"
     if key == "power" or key == "player.power":
         return "Power"
     if leaf in {"kills", "kill", "kill_count", "total_kills", "kill_num"} and (key.startswith("player.") or "." not in key):
@@ -1002,34 +1036,66 @@ def _numeric_delta(old, new):
     return None
 
 
+def clean_report_rows(rows):
+    """Filter metadata and collapse identical gear-level aliases only."""
+    filtered = [row for row in rows if report_category(row[2]) != "Other"]
+    enhancements = {(fid, path.rsplit(".", 1)[0], str(old), str(new))
+                    for fid, _, path, old, new in filtered if path.endswith(".enhancement_level")}
+    return [row for row in filtered if not (
+        row[2].endswith(".gear_level") and
+        (row[0], row[2].rsplit(".", 1)[0], str(row[3]), str(row[4])) in enhancements)]
+
+
+def report_totals(rows, category):
+    values = [_numeric_delta(old, new) for _, _, path, old, new in rows if report_category(path) == category]
+    values = [v for v in values if v is not None]
+    if not values:
+        return None
+    return sum(v for v in values if v > 0), sum(v for v in values if v < 0)
+
+
 def report_summary(rows):
-    groups = {}
-    for row in rows:
-        groups.setdefault(report_category(row[2]), []).append(row)
-    text = [f"**Members with recorded changes:** {len({row[0] for row in rows})}"]
+    rows = clean_report_rows(rows)
+    text = [f"**Members updated:** {len({row[0] for row in rows})}"]
     for category in ("Power", "Kills"):
-        entries = groups.get(category, [])
-        deltas = [(name, _numeric_delta(old, new)) for _, name, _, old, new in entries]
-        deltas = [(name, delta) for name, delta in deltas if delta is not None]
-        if deltas:
-            gain = sum(delta for _, delta in deltas if delta > 0)
-            loss = sum(delta for _, delta in deltas if delta < 0)
-            text.append(f"**{category}:** +{gain:,} / {loss:,} · Net {gain + loss:+,}")
-            leaders = sorted((item for item in deltas if item[1] > 0), key=lambda item: item[1], reverse=True)[:3]
-            if leaders:
-                text.append("Top gains: " + " · ".join(f"{discord.utils.escape_markdown(name)} +{delta:,}" for name, delta in leaders))
-        elif entries:
-            text.append(f"**{category}:** {len(entries)} recorded updates (no comparable baseline)")
+        totals = report_totals(rows, category)
+        if totals is not None:
+            gain, loss = totals
+            text.append(f"**{category}:** Net {gain + loss:+,}")
     for category in ("Profile", "Heroes", "Chief gear", "Troops", "Membership", "Rankings"):
-        entries = groups.get(category, [])
-        if entries:
-            text.append(f"**{category}:** {len({row[0] for row in entries})} members · {len(entries)} field changes")
-            for _, name, path, old, new in entries[:2]:
-                label = path if len(path) <= 65 else path[:62] + "..."
-                text.append(f"• {discord.utils.escape_markdown(name)}: {discord.utils.escape_markdown(label)} "
-                            f"{discord.utils.escape_markdown(_report_value(old)[:35])} → "
-                            f"{discord.utils.escape_markdown(_report_value(new)[:35])}")
+        count = len({row[0] for row in rows if report_category(row[2]) == category})
+        if count:
+            text.append(f"{category}: {count_text(count, 'member')}")
     return text
+
+
+def report_label(path):
+    category = report_category(path)
+    leaf = path.rsplit(".", 1)[-1]
+    labels = {"enhancement_level": "Enhancement", "gear_level": "Equipment level",
+              "exclusive_gear_level": "Exclusive weapon", "mastery_level": "Mastery forging",
+              "furnace_level": "Furnace", "vip_level": "VIP level", "nick_name": "Name"}
+    label = labels.get(leaf, leaf.replace("_", " ").capitalize())
+    parts = re.findall(r"\[(\d+)(?::([^\]]+))?\]", path)
+    if category in ("Heroes", "Chief gear", "Troops") and parts:
+        names = []
+        for i, (index, name) in enumerate(parts):
+            fallback = ("Hero slot" if category == "Heroes" else "Troop slot" if category == "Troops" else "Equipment slot") if i == 0 else "Equipment slot"
+            names.append(name or f"{fallback} {int(index)+1}")
+        if category == "Troops":
+            names = [{"inf": "Infantry", "lan": "Lancer", "mm": "Marksman"}.get(n.lower(), n.title()) for n in names]
+        return " · ".join(names + [label])
+    return label
+
+
+def report_display_value(path, value):
+    if value is None:
+        return "Unknown"
+    if path.lower() in {"furnace", "player.furnace_level"}:
+        return format_furnace_level(value)
+    if report_category(path) == "Troops" and path.endswith(".tier") and type(value) is int:
+        return f"T{value}"
+    return f"{value:,}" if type(value) is int else str(value)
 
 
 def report_csv(rows):
@@ -1039,43 +1105,49 @@ def report_csv(rows):
     def safe(value):
         text = _report_value(value)
         return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
-    for fid, name, path, old, new in rows:
-        writer.writerow((fid, safe(name), report_category(path), safe(path), safe(old), safe(new)))
+    for fid, name, path, old, new in clean_report_rows(rows):
+        writer.writerow((fid, safe(name), report_category(path), safe(report_label(path)), safe(report_display_value(path, old)), safe(report_display_value(path, new))))
     return output.getvalue().encode("utf-8-sig")
 
 
 def results_embed(name, done, total, lines, result: RunResult, alliance=None) -> discord.Embed:
-    text = [f"Checked `{done}` of {count_text(total, 'member')}."]
-    rows = result.report_rows.get(str(alliance), [])
-    if rows:
-        transfers = [transfer_note(t) for t in result.transfers if t.alliance == alliance]
-        if transfers:
-            text += ["", "**State transfers**"] + transfers[:5]
-        text += [""] + report_summary(rows)
-        text += ["", "Select View Details for a private breakdown, or download the CSV."]
-    elif lines:
-        text += [""] + change_lines(lines)
-    elif done and not result.error:
-        text += ["", "Main player profile data: no changes."]
+    rows = clean_report_rows(result.report_rows.get(str(alliance), []))
+    reason = result.error or result.stopped
+    embed = _sync_log_embed(name, f"Checked `{done}` of {count_text(total, 'member')}.",
+                            theme.emColor2 if result.error else theme.emColor3)
+    transfers = [t for t in result.transfers if t.alliance == alliance]
+    if transfers:
+        embed.add_field(name="State transfers", value="\n".join(transfer_note(t) for t in transfers[:5])[:1024], inline=False)
+    totals = report_totals(rows, "Power")
+    if totals is not None:
+        gain, loss = totals
+        embed.add_field(name="Power growth", value=f"**{gain + loss:+,}**", inline=True)
+        embed.add_field(name="Members updated", value=str(len({r[0] for r in rows})), inline=True)
+        embed.add_field(name="Power gained", value=f"+{gain:,}", inline=True)
+        embed.add_field(name="Power lost", value=f"{loss:,}", inline=True)
+    elif rows:
+        embed.add_field(name="Members updated", value=str(len({r[0] for r in rows})), inline=True)
+    kills = report_totals(rows, "Kills")
+    if kills is not None:
+        embed.add_field(name="Kill growth", value=f"{sum(kills):+,}", inline=True)
+    progression = []
+    for category in ("Profile", "Heroes", "Chief gear", "Troops", "Membership", "Rankings"):
+        count = len({r[0] for r in rows if report_category(r[2]) == category})
+        if count:
+            progression.append(f"**{category}:** {count_text(count, 'member')}")
+    if progression:
+        embed.add_field(name="Progression", value="\n".join(progression), inline=False)
+    if not rows and not transfers and done and not reason:
+        embed.description += "\n\nMain player profile data: no changes."
     missing = result.no_data.get(str(alliance), [])
     if missing:
-        shown = [f"• `{fid}` {discord.utils.escape_markdown(name)}" for fid, name in missing[:15]]
-        text.extend(["", f"{theme.warnIcon} **No Data from API ({len(missing)})**", *shown])
-        if len(missing) > len(shown):
-            text.append(f"...and {len(missing) - len(shown)} more.")
+        embed.add_field(name="No API data", value=count_text(len(missing), "member"), inline=True)
     troop = result.troop_summaries.get(str(alliance))
     if troop:
-        text.extend([
-            "",
-            (f"Troop Quality: {troop['complete']}/{troop['total']} members have all three tiers recorded; "
-             f"{troop['partial']} partially recorded; {troop['unknown']} still Unknown."),
-            (f"Pending official API troop checks: {troop['pending']}. "
-             "These may finish after Player Sync; completion here does not confirm troop data."),
-        ])
-    reason = result.error or result.stopped
+        embed.add_field(name="Troop data coverage", value=f"{troop['complete']}/{troop['total']} complete · {troop['partial']} partial · {troop['unknown']} unknown\n{troop['pending']} pending checks", inline=False)
     if reason:
-        text.append(f"\n{theme.warnIcon} {reason}")
-    return _sync_log_embed(name, "\n".join(text)[:4096], theme.emColor2 if result.error else theme.emColor3)
+        embed.description += f"\n{theme.warnIcon} {reason}"
+    return embed
 
 
 # Store the exact report shown in Discord, not a moving window of player history.
@@ -1113,7 +1185,7 @@ def detail_page(rows, category, page, size=5):
 
 
 def _detail_access(interaction, guild_id, channel_id):
-    # The same audience already has access to the public summary and CSV.
+    # The same audience already has access to the public summary.
     # Deny use in DMs, other guilds, or channels the member cannot read.
     permissions = interaction.permissions
     return (interaction.guild_id == guild_id and interaction.channel_id == channel_id
@@ -1124,10 +1196,11 @@ class SyncDetailView(discord.ui.View):
     def __init__(self, user_id, guild_id, channel_id, name, rows):
         super().__init__(timeout=menu_timeout())
         self.user_id, self.guild_id, self.channel_id = user_id, guild_id, channel_id
-        self.name, self.rows = name, rows
+        self.name, self.rows = name, clean_report_rows(rows)
+        rows = self.rows
         self.category, self.page = "All", 0
         categories = ["All"] + [cat for cat in (
-            "Power", "Kills", "Profile", "Heroes", "Chief gear", "Troops", "Membership", "Rankings", "Other")
+            "Power", "Kills", "Profile", "Heroes", "Chief gear", "Troops", "Membership", "Rankings", "Diagnostics")
             if any(report_category(row[2]) == cat for row in rows)]
         self.categories.options = [discord.SelectOption(label=cat, value=cat) for cat in categories]
 
@@ -1146,16 +1219,26 @@ class SyncDetailView(discord.ui.View):
         embed = discord.Embed(title=f"Sync details: {self.name}"[:256],
                               description=f"{self.category} · {count} changes · Page {self.page + 1}/{pages}",
                               color=theme.emColor1)
+        grouped = {}
         for fid, name, path, old, new in rows:
             delta = _numeric_delta(old, new)
-            before = f"{old:,}" if type(old) is int else _report_value(old)
-            after = f"{new:,}" if type(new) is int else _report_value(new)
-            value = (f"{discord.utils.escape_markdown(path)[:200]}\n"
-                     f"{discord.utils.escape_markdown(before)[:280]} → {discord.utils.escape_markdown(after)[:280]}")
+            before = report_display_value(path, old)
+            after = report_display_value(path, new)
+            value = (f"**{discord.utils.escape_markdown(report_label(path))[:120]}**\n"
+                     f"{discord.utils.escape_markdown(before)[:150]} → {discord.utils.escape_markdown(after)[:150]}")
             if delta is not None and report_category(path) in ("Power", "Kills"):
-                value += f"\nChange: {delta:+,}"
-            embed.add_field(name=f"{discord.utils.escape_markdown(name)} ({fid})"[:256],
-                            value=value, inline=False)
+                value += f" ({delta:+,})"
+            grouped.setdefault((fid, name), []).append(value)
+        for (_, name), values in grouped.items():
+            # Split long player groups without dropping entries.
+            chunk = ""
+            for value in values:
+                if chunk and len(chunk) + len(value) + 2 > 1024:
+                    embed.add_field(name=discord.utils.escape_markdown(name)[:256], value=chunk, inline=False)
+                    chunk = ""
+                chunk += ("\n\n" if chunk else "") + value
+            if chunk:
+                embed.add_field(name=discord.utils.escape_markdown(name)[:256], value=chunk, inline=False)
         if not rows:
             embed.description += "\nNo recorded changes."
         return embed
@@ -1276,7 +1359,8 @@ class SyncLogReporter:
                 embed = results_embed(post.name, post.done, post.total, lines, result, alliance=alliance)
             if self.keep_minutes:
                 embed.set_footer(text=removal_note(self.keep_minutes))
-            rows = result.report_rows.get(str(alliance), [])
+            rows = clean_report_rows(result.report_rows.get(str(alliance), []))
+            rows += [(fid, name, "API data unavailable", None, "No data") for fid, name in result.no_data.get(str(alliance), [])]
             if await self._edit(alliance, embed, rows=rows, run_id=result.run_id) and self.keep_minutes:
                 await self._delete_later(post)
 
@@ -1290,8 +1374,7 @@ class SyncLogReporter:
         post = self.posts[alliance]
         try:
             if rows:
-                report = discord.File(io.BytesIO(report_csv(rows)), filename="player-sync-changes.csv")
-                kwargs = {"attachments": [report]}
+                kwargs = {}
                 channel = getattr(post.message, "channel", None)
                 guild = getattr(channel, "guild", None)
                 if guild is not None and run_id:
@@ -1300,7 +1383,8 @@ class SyncLogReporter:
                                                 int(alliance), guild.id, channel.id, post.name, rows)
                         kwargs["view"] = SyncDetailButton()
                     except Exception:
-                        logger.exception("Player Sync: could not persist detail report; using CSV")
+                        logger.exception("Player Sync: could not persist detail report")
+                        embed.add_field(name="Details", value="Detailed report unavailable.", inline=False)
                 await post.message.edit(embed=embed, **kwargs)
             else:
                 await post.message.edit(embed=embed)
