@@ -619,8 +619,14 @@ async def test_sync_run_posts_progress_then_results_in_the_sync_log(sim, fake_ap
     post = await _wait_for_sync_results(sim, "Player Sync: Test Alliance")
     assert post is not None, "the sync didn't finish within 30 seconds"
     text = _description(post)
-    assert text.startswith("Checked `3` of 3 members.") and "Synced001" in text
-    assert "`10003` Blizzard moved to State 456" in text
+    assert text == "Checked `3` of 3 members."
+    fields = {field.name: field.value for field in post.embeds[0].fields}
+    assert "Members updated" in fields and "Progression" in fields
+    assert "`10003` Blizzard moved to State 456" in fields["State transfers"]
+    report = sync.load_detail_report(post.id)
+    assert report is not None
+    assert "Synced001" in report[4]
+    assert not post.attachments
     assert post.embeds[0].footer.text is None  # Logs persist by default
 
 
