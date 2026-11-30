@@ -353,11 +353,11 @@ class StateComparisonCategoryView(discord.ui.View):
                                 lines = ["Scoreboard does not match the selected states."]
                             else:
                                 self.rows = cards.svs_rows(info)
-                                self.footer = ""
+                                self.footer = f"Season {info.get('season') or '—'} · {str(matchup.get('stage') or 'Unknown').title()}"
                 if self.rows:
                     a,b,ties,missing = cards.comparison_summary(self.rows if mode != "SvS Scores" else self.rows[:1])
                     if mode != "SvS Scores":
-                        lines = [f"State {self.first}: {a} leads · State {self.second}: {b} leads" + (f" · {ties} tied" if ties else "") + (f" · {missing} unavailable" if missing else "")]
+                        lines = [f"State {self.first}: {a} lead{'s' if a != 1 else ''} · State {self.second}: {b} lead{'s' if b != 1 else ''}" + (f" · {ties} tied" if ties else "") + (f" · {missing} unavailable" if missing else "")]
                     else:
                         x,y = self.rows[0][3:]
                         lines = [f"Preparation total: {cards.fmt(x)} vs {cards.fmt(y)}"]
@@ -380,6 +380,11 @@ class StateComparisonCategoryView(discord.ui.View):
         import io
         embed = self.last_embed.copy()
         ranking = self.mode == "Rankings"
+        for button in (self.previous, self.next):
+            if ranking and button not in self.children:
+                self.add_item(button)
+            elif not ranking and button in self.children:
+                self.remove_item(button)
         self.previous.disabled = not ranking or self.page == 0
         self.next.disabled = not ranking or self.page >= 1 or not self.rows
         self.share.disabled = self.export.disabled = not bool(self.rows)
@@ -390,9 +395,13 @@ class StateComparisonCategoryView(discord.ui.View):
             if ranking:
                 embed.description += f"\nRanks {self.page*10+1}–{self.page*10+10} of 20"
             try:
-                self.png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, subset,
+                from .watercolor_cards import image_only
+                note = self.footer if self.mode == "SvS Scores" else (self.last_embed.description or "").split("\n")[0]
+                if ranking:
+                    note = f"Ranks {self.page*10+1}–{self.page*10+len(subset)} of 20 · {note}"
+                self.png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, subset, note,
                                                    full_scores=self.mode == "SvS Scores")
-                embed.set_image(url="attachment://state-intelligence.png")
+                embed = image_only(embed, "state-intelligence.png")
                 kwargs["attachments"] = [discord.File(io.BytesIO(self.png), filename="state-intelligence.png")]
             except Exception:
                 logger.exception("Comparison image failed")
@@ -440,7 +449,8 @@ class StateComparisonCategoryView(discord.ui.View):
             return
         # Share/export the complete result, not just the currently visible page.
         title = scout_label(self.board) if self.mode == "Rankings" else self.mode
-        png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, self.rows, 
+        note = self.footer if self.mode == "SvS Scores" else (self.last_embed.description or "").replace("\n", " · ")
+        png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, self.rows, note,
                                       full_scores=self.mode == "SvS Scores")
         await cards.deliver(interaction, self.last_embed, png, private=private)
 
