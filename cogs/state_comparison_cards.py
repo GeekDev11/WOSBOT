@@ -132,5 +132,6 @@ async def deliver(interaction, embed, png=None, *, private=False):
               "allowed_mentions": discord.AllowedMentions.none()}
     if png is not None:
         kwargs["file"] = discord.File(io.BytesIO(png), filename="state-intelligence.png")
-        kwargs["embed"].set_image(url="attachment://state-intelligence.png")
+        from .watercolor_cards import image_only
+        kwargs["embed"] = image_only(embed, "state-intelligence.png")
     await interaction.response.send_message(**kwargs)
