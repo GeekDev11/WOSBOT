@@ -2,6 +2,8 @@
 Alliance history cog. Tracks and displays nickname and furnace level changes.
 """
 import discord
+import asyncio
+import io
 from discord.ext import commands
 import sqlite3
 import logging
@@ -28,6 +30,51 @@ def _fmt_power(n) -> str:
     if n >= 1_000_000:
         return f"{n / 1_000_000:.1f}M"
     return f"{n:,}"
+
+
+
+async def _history_visual(embed, title, subtitle, columns, rows, footer=""):
+    from .watercolor_cards import report_table_png, image_only
+    try:
+        png = await asyncio.to_thread(report_table_png, title, subtitle, columns, rows, footer)
+        return {"embed": image_only(embed, "alliance-history.png"),
+                "file": discord.File(io.BytesIO(png), filename="alliance-history.png")}
+    except Exception:
+        logger.exception("Alliance history image failed")
+        return {"embed": embed}
+
+
+async def _single_history_send(interaction, embed, view, title, subtitle, rows, total):
+    columns = (("Date", 65, 260, "lm"), ("Earlier", 340, 280, "lm"), ("Latest", 950, 305, "rm"))
+    for start in range(0, max(1, len(rows)), 20):
+        chunk = rows[start:start+20]
+        result = await _history_visual(embed, title, subtitle, columns, chunk,
+            f"Showing {start+1}–{start+len(chunk)} of {total} recorded changes" if chunk else "No recorded changes")
+        await interaction.followup.send(**result, view=view if start == 0 else None, ephemeral=True)
+        if "file" not in result:
+            break
+
+
+async def _recent_visual(view):
+    furnace = isinstance(view, RecentChangesView)
+    rows = []
+    for fid, old, new, timestamp in view.chunks[view.current_page]:
+        if furnace:
+            old = view.level_mapping.get(int(old), str(old))
+            new = view.level_mapping.get(int(new), str(new))
+        rows.append((view.members.get(fid, str(fid)), str(old), str(new), str(timestamp)))
+    return await _history_visual(view.get_embed(), "Furnace Changes" if furnace else "Nickname Changes",
+        f"{view.alliance_name} · Last {view.time}",
+        (("Player", 65, 230, "lm"), ("Earlier", 310, 200, "lm"),
+         ("Latest", 525, 200, "lm"), ("Date", 950, 210, "rm")), rows,
+        f"Page {view.current_page+1}/{view.total_pages} · {sum(map(len, view.chunks))} changes")
+
+
+async def _recent_edit(view, interaction):
+    await interaction.response.defer()
+    result = await _recent_visual(view)
+    file = result.pop("file", None)
+    await interaction.edit_original_response(**result, view=view, attachments=[file] if file else [])
 
 
 async def _open_post_to_channel_picker(interaction: discord.Interaction, embed: discord.Embed):
@@ -283,11 +330,9 @@ class AllianceHistory(commands.Cog):
                     inline=False
                 )
 
-            await interaction.followup.send(
-                embed=embed,
-                view=_SingleHistoryResultView(self, alliance_id, "furnace", embed),
-                ephemeral=True,
-            )
+            await _single_history_send(interaction, embed,
+                _SingleHistoryResultView(self, alliance_id, "furnace", embed),
+                f"Furnace History", f"{nickname} · ID {fid}", [(str(date), self.level_mapping.get(int(old), str(old)), self.level_mapping.get(int(new), str(new))) for old, new, date in changes[:MAX_HISTORY_FIELDS]], len(changes))
 
         except Exception as e:
             logger.error(f"Error in show_furnace_history: {e}")
@@ -346,11 +391,9 @@ class AllianceHistory(commands.Cog):
                     inline=False
                 )
 
-            await interaction.followup.send(
-                embed=embed,
-                view=_SingleHistoryResultView(self, alliance_id, "nickname", embed),
-                ephemeral=True,
-            )
+            await _single_history_send(interaction, embed,
+                _SingleHistoryResultView(self, alliance_id, "nickname", embed),
+                f"Nickname History", f"{nickname} · ID {fid}", [(str(date), str(old), str(new)) for old, new, date in changes[:MAX_HISTORY_FIELDS]], len(changes))
 
         except Exception as e:
             logger.error(f"Error in show_nickname_history: {e}")
@@ -543,11 +586,9 @@ class AllianceHistory(commands.Cog):
                           f"`{_fmt_power(ch['new'])}`  {badge}",
                     inline=False,
                 )
-            await interaction.followup.send(
-                embed=embed,
-                view=_SingleHistoryResultView(self, alliance_id, metric, embed),
-                ephemeral=True,
-            )
+            await _single_history_send(interaction, embed,
+                _SingleHistoryResultView(self, alliance_id, metric, embed),
+                f"{label} History", f"{nickname} · ID {fid}", [(str(ch['change_date']), _fmt_power(ch['old']), _fmt_power(ch['new'])) for ch in changes[:MAX_HISTORY_FIELDS]], len(changes))
         except Exception as e:
             logger.error(f"Error in show_power_history ({metric}): {e}")
             print(f"Error in show_power_history ({metric}): {e}")
@@ -665,14 +706,14 @@ class AllianceHistory(commands.Cog):
                 )
                 return
 
-            chunks = [changes[i:i + 25] for i in range(0, len(changes), 25)]
+            chunks = [changes[i:i + 15] for i in range(0, len(changes), 15)]
 
             view = RecentChangesView(
                 chunks, members, self.level_mapping, alliance_name, human_readable_time,
                 cog=self, alliance_id=alliance_id,
             )
             await interaction.followup.send(
-                embed=view.get_embed(), view=view, ephemeral=True
+                **(await _recent_visual(view)), view=view, ephemeral=True
             )
 
         except Exception as e:
@@ -736,14 +777,14 @@ class AllianceHistory(commands.Cog):
                 )
                 return
 
-            chunks = [changes[i:i + 25] for i in range(0, len(changes), 25)]
+            chunks = [changes[i:i + 15] for i in range(0, len(changes), 15)]
 
             view = RecentNicknameChangesView(
                 chunks, members, alliance_name, human_readable_time,
                 cog=self, alliance_id=alliance_id,
             )
             await interaction.followup.send(
-                embed=view.get_embed(), view=view, ephemeral=True
+                **(await _recent_visual(view)), view=view, ephemeral=True
             )
 
         except Exception as e:
@@ -1496,18 +1537,21 @@ class RecentChangesView(discord.ui.View):
     def update_buttons(self):
         self.previous_button.disabled = self.current_page == 0
         self.next_button.disabled = self.current_page == self.total_pages - 1
+        if self.total_pages <= 1:
+            self.remove_item(self.previous_button)
+            self.remove_item(self.next_button)
 
     @discord.ui.button(label="Previous", emoji=f"{theme.prevIcon}", style=discord.ButtonStyle.secondary, custom_id="previous")
     async def previous_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.current_page = max(0, self.current_page - 1)
         self.update_buttons()
-        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        await _recent_edit(self, interaction)
 
     @discord.ui.button(label="Next", emoji=f"{theme.nextIcon}", style=discord.ButtonStyle.secondary, custom_id="next")
     async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.current_page = min(self.total_pages - 1, self.current_page + 1)
         self.update_buttons()
-        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        await _recent_edit(self, interaction)
 
     @discord.ui.button(label="Post to Channel", emoji=f"{theme.announceIcon}",
                        style=discord.ButtonStyle.primary, custom_id="history_post", row=1)
@@ -1563,18 +1607,21 @@ class RecentNicknameChangesView(discord.ui.View):
     def update_buttons(self):
         self.previous_button.disabled = self.current_page == 0
         self.next_button.disabled = self.current_page == self.total_pages - 1
+        if self.total_pages <= 1:
+            self.remove_item(self.previous_button)
+            self.remove_item(self.next_button)
 
     @discord.ui.button(label="Previous", emoji=f"{theme.prevIcon}", style=discord.ButtonStyle.secondary, custom_id="previous_nick_recent")
     async def previous_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.current_page = max(0, self.current_page - 1)
         self.update_buttons()
-        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        await _recent_edit(self, interaction)
 
     @discord.ui.button(label="Next", emoji=f"{theme.nextIcon}", style=discord.ButtonStyle.secondary, custom_id="next_nick_recent")
     async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
         self.current_page = min(self.total_pages - 1, self.current_page + 1)
         self.update_buttons()
-        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+        await _recent_edit(self, interaction)
 
     @discord.ui.button(label="Post to Channel", emoji=f"{theme.announceIcon}",
                        style=discord.ButtonStyle.primary,
