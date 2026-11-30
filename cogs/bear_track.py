@@ -2543,35 +2543,46 @@ def _render_damage_chart(dates, values, *, title, ylabel="Damage", series=None):
     from matplotlib.ticker import MaxNLocator, FuncFormatter
     fig = None
     try:
-        plt.style.use("fivethirtyeight")
-        fig = plt.figure(figsize=(10, 7), facecolor="#1a1a2d")
-        for label, s_dates, s_values in series:
+        from .watercolor_cards import _art, _plain_row, _text, _footer, _combine, W, INK, BLUE, RED
+        from PIL import Image
+        fig = plt.figure(figsize=(10, 6), facecolor="none")
+        for idx, (label, s_dates, s_values) in enumerate(series):
             if not s_dates:
                 continue
-            plt.plot(s_dates, s_values, marker='o', linewidth=3, label=label)
+            plt.plot(s_dates, s_values, marker='o', linewidth=2.5, label=label,
+                     color=(BLUE, RED, '#64815b', '#82679b')[idx % 4])
         ax = plt.gca()
-        ax.set_facecolor("#1a1a2d")
+        ax.set_facecolor("none")
+        ax.grid(True, color="#9c8875", alpha=0.25)
         for spine in ax.spines.values():
             spine.set_visible(False)
         plt.title(
-            title, color="#99c2ff", fontfamily="sans-serif",
+            title, color=INK, fontfamily="sans-serif",
             fontweight="bold", fontsize=16, loc="left", pad=30,
         )
-        plt.ylabel(ylabel, color="white", fontsize=12, fontweight="bold", labelpad=15)
-        plt.yticks(color="white")
+        plt.ylabel(ylabel, color=INK, fontsize=12, fontweight="bold", labelpad=15)
+        plt.yticks(color=INK)
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
         ax.xaxis.set_major_locator(MaxNLocator(nbins=15))
-        plt.xticks(rotation=45, color="white")
+        plt.xticks(rotation=45, color=INK)
         ax.yaxis.set_major_formatter(FuncFormatter(_format_damage_axis))
         if len(series) > 1 and any(label for label, _, _ in series):
-            legend = plt.legend(loc="upper left", facecolor="#1a1a2d", edgecolor="none")
+            legend = plt.legend(loc="upper left", facecolor="#f4e7d4", edgecolor="none")
             for text in legend.get_texts():
-                text.set_color("white")
+                text.set_color(INK)
         plt.tight_layout()
         buffer = io.BytesIO()
-        plt.savefig(buffer, format="png", dpi=200, transparent=True)
+        fig.savefig(buffer, format="png", dpi=100, transparent=True)
         buffer.seek(0)
-        return discord.File(buffer, filename="plot.png")
+        with Image.open(buffer) as source:
+            chart = source.convert("RGBA")
+        chart.thumbnail((900, 600), Image.Resampling.LANCZOS)
+        panel = _plain_row(chart.height + 32)
+        panel.paste(chart, ((W-chart.width)//2, 16), chart)
+        header = _art("overview").crop((0, 0, W, 218))
+        _text(header, "Bear Trap", 512, 158, 335, size=48, title=True, minimum=24)
+        png = _combine([header, panel, _footer()])
+        return discord.File(io.BytesIO(png), filename="plot.png")
     except Exception as e:
         logger.error(f"Failed to generate chart: {e}")
         print(f"[ERROR] Failed to generate chart: {e}")
@@ -5798,6 +5809,36 @@ class BearDamageEditView(discord.ui.View):
         embed.set_footer(text=" · ".join(foot_bits))
         return embed
 
+    def hunt_report_png(self):
+        from .watercolor_cards import report_table_png
+        start = self.page * self.PLAYER_PAGE
+        rows = [(p["rank"] if p["rank"] is not None else "—",
+                 p["nickname"] or p["raw_name"] or str(p["fid"] or "Unknown"),
+                 format_damage_for_embed(p["damage"]),
+                 "Matched" if p["fid"] else "Unmatched")
+                for p in self.players[start:start+self.PLAYER_PAGE]]
+        return report_table_png("Bear Hunt", f"{self.alliance_name or self.alliance_id} · Trap {self.hunting_trap} · {self.date}",
+            (("Rank", 95, 65, "mm"), ("Player", 145, 330, "lm"),
+             ("Damage", 740, 240, "rm"), ("Status", 875, 155, "mm")), rows,
+            f"Total damage {format_damage_for_embed(self.total_damage or 0)} · Page {self.page+1}/{self._total_player_pages()}")
+
+    async def render_hunt(self, interaction):
+        embed = self.build_record_embed()
+        if not self.selected_record_id:
+            await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
+            return
+        try:
+            png = await asyncio.to_thread(self.hunt_report_png)
+        except Exception:
+            await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
+            return
+        embed.set_image(url="attachment://bear-hunt.png")
+        file = discord.File(io.BytesIO(png), filename="bear-hunt.png")
+        if interaction.response.is_done():
+            await interaction.edit_original_response(embed=embed, view=self, content=None, attachments=[file])
+        else:
+            await interaction.response.edit_message(embed=embed, view=self, content=None, attachments=[file])
+
     def _build_components(self):
         self.clear_items()
         # Row 0: hunt picker (alliance is fixed from the chart — no alliance dropdown).
@@ -5880,19 +5921,19 @@ class BearDamageEditView(discord.ui.View):
             return
         self._select_record(int(selected_value))
         self._build_components()
-        await interaction.response.edit_message(content=None, view=self, embed=self.build_record_embed())
+        await self.render_hunt(interaction)
 
     async def refresh(self, interaction: discord.Interaction):
         """Reload players for the current hunt and re-render (used by edit modals)."""
         self._load_players()
         self._build_components()
-        await safe_edit_message(interaction, embed=self.build_record_embed(), view=self, content=None)
+        await self.render_hunt(interaction)
 
     async def rerender(self, interaction: discord.Interaction):
         """Re-show this view (used by child views returning via Back)."""
         self._load_players()
         self._build_components()
-        await safe_edit_message(interaction, embed=self.build_record_embed(), view=self, content=None)
+        await self.render_hunt(interaction)
 
     async def reapply_to_message(self, message):
         """Re-render this view on its own message (for the ephemeral add-confirm)."""
@@ -5925,14 +5966,14 @@ class BearDamageEditView(discord.ui.View):
             return
         self.page = max(0, self.page - 1)
         self._build_components()
-        await interaction.response.edit_message(view=self, embed=self.build_record_embed())
+        await self.render_hunt(interaction)
 
     async def _on_next(self, interaction: discord.Interaction):
         if not await check_interaction_user(interaction, self.original_user_id):
             return
         self.page = min(self._total_player_pages() - 1, self.page + 1)
         self._build_components()
-        await interaction.response.edit_message(view=self, embed=self.build_record_embed())
+        await self.render_hunt(interaction)
 
     async def _on_edit_hunt(self, interaction: discord.Interaction):
         if not await check_interaction_user(interaction, self.original_user_id):
@@ -6024,7 +6065,7 @@ class BearDamageEditView(discord.ui.View):
         self.players = []
         self._load_records()
         self._build_components()
-        await interaction.response.edit_message(content=None, view=self, embed=self.build_record_embed())
+        await self.render_hunt(interaction)
 
     async def _on_back(self, interaction: discord.Interaction):
         if not await check_interaction_user(interaction, self.original_user_id):
@@ -6915,8 +6956,11 @@ class PlayerHistoryView(discord.ui.View):
         if not await check_interaction_user(interaction, self.original_user_id):
             return
         self.parent_view._build_components()
-        await interaction.response.edit_message(
-            embed=self.parent_view.build_embed(), view=self.parent_view, attachments=[])
+        if isinstance(self.parent_view, BearLeaderboardView):
+            await self.parent_view.render_report(interaction)
+        else:
+            await interaction.response.edit_message(
+                embed=self.parent_view.build_embed(), view=self.parent_view, attachments=[])
 
 
 # ---------------------------------------------------------------------------
