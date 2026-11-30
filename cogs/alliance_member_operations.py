@@ -1320,9 +1320,7 @@ class AllianceMemberOperations(commands.Cog):
         view = AlliancePowerRankingsView(
             members, alliance_id, alliance_name, self, interaction.user.id,
         )
-        await safe_edit_message(
-            interaction, embed=view.build_embed(), view=view, content=None,
-        )
+        await view.render_report(interaction)
         try:
             view.message = _bot_editable_message(interaction, await interaction.original_response())
         except discord.HTTPException:
@@ -3903,17 +3901,47 @@ class AlliancePowerRankingsView(discord.ui.View):
             return False
         return True
 
+    def image_bytes(self):
+        from .watercolor_cards import report_table_png
+        start = self.current_page * self.PAGE_SIZE
+        members = self.members[start:start + self.PAGE_SIZE]
+        deltas = alliance_power_changes.latest_deltas([m[0] for m in members], "power")
+        rows = []
+        for rank, (fid, name, power, power_at, cp, cp_at) in enumerate(members, start + 1):
+            pct = deltas.get(fid, {}).get("pct")
+            change = f"{pct:+.2f}%" if pct else "0%" if pct == 0 else "—"
+            rows.append((rank, name or "?", self._format_power(power), self._format_power(cp), change))
+        return report_table_png("Power Rankings", self.alliance_name,
+            (("Rank", 85, 65, "mm"), ("Player", 145, 290, "lm"),
+             ("Power", 625, 180, "rm"), ("Combat Power", 825, 180, "rm"),
+             ("Change", 915, 105, "mm")), rows,
+            f"Page {self.current_page+1}/{self._total_pages()} · Recorded power")
+
+    async def render_report(self, interaction):
+        import io
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        embed = self.build_embed()
+        try:
+            png = await asyncio.to_thread(self.image_bytes)
+        except Exception:
+            await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
+            return
+        embed.set_image(url="attachment://power-rankings.png")
+        await interaction.edit_original_response(embed=embed, view=self, content=None,
+            attachments=[discord.File(io.BytesIO(png), filename="power-rankings.png")])
+
     async def _prev(self, interaction: discord.Interaction):
         if self.current_page > 0:
             self.current_page -= 1
         self._build_components()
-        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+        await self.render_report(interaction)
 
     async def _next(self, interaction: discord.Interaction):
         if self.current_page < self._total_pages() - 1:
             self.current_page += 1
         self._build_components()
-        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+        await self.render_report(interaction)
 
     async def _back(self, interaction: discord.Interaction):
         main_menu = self.cog.bot.get_cog("MainMenu")
