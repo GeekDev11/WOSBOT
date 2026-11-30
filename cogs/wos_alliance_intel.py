@@ -225,7 +225,29 @@ class WosAllianceIntel(commands.Cog):
                             value=f"Joined: {len(delta['joined'])} · Left: {len(delta['left'])} · Rank changes: {len(delta['rank_changed'])}",
                             inline=False)
         embed.set_footer(text="API observation only · Missing members are not confirmed state transfers")
-        await interaction.followup.send(embed=embed, ephemeral=True, view=intelligence_result_view(interaction))
+        import io
+        from .watercolor_cards import report_table_png, image_only
+        rows = [("State", str(state_id)), ("Roster members", str(len(roster))),
+                ("Alliance power", f"{alliance['power']:,}" if type(alliance.get("power")) is int else "Not reported"),
+                ("Leader", str(alliance.get("leader_name") or "Not reported"))]
+        if delta is not None:
+            rows.extend((("Joined", str(len(delta["joined"]))), ("Left roster", str(len(delta["left"]))),
+                         ("Rank changes", str(len(delta["rank_changed"])))))
+        rows.append(("Top members by power", ""))
+        rows.extend((f"{i}. {data['name'] or fid}", f"{data['power']:,}" if type(data["power"]) is int else "Not reported")
+                    for i, (fid, data) in enumerate(top, 1))
+        if not top:
+            rows.append(("No members reported", ""))
+        try:
+            png = await asyncio.to_thread(report_table_png, "Alliance Intelligence", embed.title,
+                (("Statistic / player", 65, 500, "lm"), ("Recorded value", 950, 345, "rm")),
+                rows, "Recorded roster · Missing members do not prove state transfers")
+        except Exception:
+            await interaction.followup.send(embed=embed, ephemeral=True, view=intelligence_result_view(interaction))
+            return
+        await interaction.followup.send(embed=image_only(embed, "alliance-intelligence.png"),
+            file=discord.File(io.BytesIO(png), filename="alliance-intelligence.png"),
+            ephemeral=True, view=intelligence_result_view(interaction))
 
     @app_commands.command(name="wosalliancechanges", description="See observed roster changes from saved API snapshots")
     @app_commands.describe(state_id="State number", alliance_id="Internal alliance ID")
