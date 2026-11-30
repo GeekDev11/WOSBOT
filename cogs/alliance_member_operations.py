@@ -3808,14 +3808,16 @@ class AlliancePowerRankingsView(discord.ui.View):
             disabled=self.current_page == 0, row=0,
         )
         prev_btn.callback = self._prev
-        self.add_item(prev_btn)
+        if total > 1:
+            self.add_item(prev_btn)
 
         page_btn = discord.ui.Button(
             label=f"{self.current_page + 1} / {total}",
             style=discord.ButtonStyle.secondary,
             disabled=True, row=0,
         )
-        self.add_item(page_btn)
+        if total > 1:
+            self.add_item(page_btn)
 
         next_btn = discord.ui.Button(
             label="Next", emoji=theme.nextIcon,
@@ -3823,7 +3825,8 @@ class AlliancePowerRankingsView(discord.ui.View):
             disabled=self.current_page >= total - 1, row=0,
         )
         next_btn.callback = self._next
-        self.add_item(next_btn)
+        if total > 1:
+            self.add_item(next_btn)
 
         back_btn = discord.ui.Button(
             label="Back", emoji=theme.backIcon,
@@ -3906,15 +3909,21 @@ class AlliancePowerRankingsView(discord.ui.View):
         start = self.current_page * self.PAGE_SIZE
         members = self.members[start:start + self.PAGE_SIZE]
         deltas = alliance_power_changes.latest_deltas([m[0] for m in members], "power")
+        show_cp = any(m[4] is not None for m in self.members)
+        columns = (("Rank", 80, 55, "mm"), ("Player / ID", 125, 285 if show_cp else 370, "lm"),
+                   ("Power", 610 if show_cp else 695, 180, "rm"))
+        if show_cp:
+            columns += (("Combat Power", 815, 185, "rm"),)
+        columns += (("Change", 955, 125 if show_cp else 190, "rm"),)
         rows = []
         for rank, (fid, name, power, power_at, cp, cp_at) in enumerate(members, start + 1):
             pct = deltas.get(fid, {}).get("pct")
             change = f"{pct:+.2f}%" if pct else "0%" if pct == 0 else "—"
-            rows.append((rank, name or "?", self._format_power(power), self._format_power(cp), change))
-        return report_table_png("Power Rankings", self.alliance_name,
-            (("Rank", 85, 65, "mm"), ("Player", 145, 290, "lm"),
-             ("Power", 625, 180, "rm"), ("Combat Power", 825, 180, "rm"),
-             ("Change", 915, 105, "mm")), rows,
+            row = (rank, name or str(fid), self._format_power(power))
+            if show_cp:
+                row += (self._format_power(cp),)
+            rows.append(row + (change,))
+        return report_table_png("Power Rankings", self.alliance_name, columns, rows,
             f"Page {self.current_page+1}/{self._total_pages()} · Recorded power")
 
     async def render_report(self, interaction):
@@ -3927,7 +3936,8 @@ class AlliancePowerRankingsView(discord.ui.View):
         except Exception:
             await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
             return
-        embed.set_image(url="attachment://power-rankings.png")
+        from .watercolor_cards import image_only
+        embed = image_only(embed, "power-rankings.png")
         await interaction.edit_original_response(embed=embed, view=self, content=None,
             attachments=[discord.File(io.BytesIO(png), filename="power-rankings.png")])
 
