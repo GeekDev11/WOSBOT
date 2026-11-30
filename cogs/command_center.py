@@ -150,12 +150,12 @@ class ResultNavigationView(discord.ui.View):
     @discord.ui.button(label="Back to Intelligence", emoji="↩️",
                        style=discord.ButtonStyle.secondary)
     async def back(self, interaction, button):
-        await open_section(self.cog, interaction, self.section)
+        await open_section(self.cog, interaction, self.section, clear_attachments=True)
 
     @discord.ui.button(label="Main Menu", emoji="🏠",
                        style=discord.ButtonStyle.secondary)
     async def home(self, interaction, button):
-        await self.cog.show_main_menu(interaction)
+        await self.cog.show_main_menu(interaction, clear_attachments=True)
 
 
 def intelligence_result_view(interaction):
@@ -827,7 +827,24 @@ class CoordinatesLookupModal(discord.ui.Modal):
                 embed.add_field(name="Y", value=str(data["y"]), inline=True)
             embed.add_field(name="State", value=str(data["state"]) if data.get("state") is not None else "Not reported")
             embed.set_footer(text=f"{freshness(payload)} · Snapshot, not live location")
-            await send_lookup_result(self.cog, interaction, embed=embed)
+            import io
+            from .watercolor_cards import report_table_png, image_only
+            rows = [("Chief ID", fid), ("State", str(data["state"]) if data["state"] is not None else "Not reported")]
+            if data["x"] is None or data["y"] is None:
+                rows.append(("Location", "Not reported"))
+            else:
+                rows.extend((("X", str(data["x"])), ("Y", str(data["y"]))))
+            try:
+                png = await asyncio.to_thread(report_table_png, "Map & Coordinates",
+                    str(data.get("name") or f"Chief {fid}"),
+                    (("Statistic", 65, 420, "lm"), ("Recorded value", 950, 430, "rm")),
+                    rows, f"{freshness(payload)} · Recorded coordinates, not live location")
+            except Exception:
+                await send_lookup_result(self.cog, interaction, embed=embed)
+            else:
+                await interaction.followup.send(embed=image_only(embed, "coordinates.png"),
+                    file=discord.File(io.BytesIO(png), filename="coordinates.png"), ephemeral=True,
+                    view=ResultNavigationView(self.cog, interaction.user.id))
         except Exception:
             logger.exception("Command Center coordinates lookup failed")
             await send_lookup_result(self.cog, interaction, content="Unable to retrieve coordinates. Check Bot Health logs.")
