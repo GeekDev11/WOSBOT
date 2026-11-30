@@ -729,7 +729,8 @@ async def show_alliance_workspace(cog, interaction, alliance_id=None):
         await safe_edit_message(interaction, embed=embed, view=view,
                                 content=None, clear_attachments=True)
         return
-    embed.set_image(url="attachment://alliance-overview.png")
+    from .watercolor_cards import image_only
+    embed = image_only(embed, "alliance-overview.png")
     file = discord.File(io.BytesIO(png), filename="alliance-overview.png")
     if interaction.response.is_done():
         await interaction.edit_original_response(embed=embed, view=view, content=None, attachments=[file])
