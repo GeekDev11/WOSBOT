@@ -2447,10 +2447,11 @@ def bear_data_embed(
     image_file = _render_damage_chart(
         dates, total_damages,
         title=f"{alliance_name} Total Damage Over Time - Trap {hunting_trap}",
-        ylabel="Total Damage",
+        ylabel="Total Damage", summary=embed,
     )
     if image_file is not None:
-        embed.set_image(url="attachment://plot.png")
+        from .watercolor_cards import image_only
+        embed = image_only(embed, "plot.png")
     return embed, image_file
 
 
@@ -2504,10 +2505,11 @@ def bear_data_embed_combined(
         None, None,
         title=f"{alliance_name} Total Damage Over Time - All Traps",
         ylabel="Total Damage",
-        series=series,
+        series=series, summary=embed,
     )
     if image_file is not None:
-        embed.set_image(url="attachment://plot.png")
+        from .watercolor_cards import image_only
+        embed = image_only(embed, "plot.png")
     return embed, image_file
 
 
@@ -2524,7 +2526,7 @@ def _format_damage_axis(x, _pos):
     return f"{int(x)}"
 
 
-def _render_damage_chart(dates, values, *, title, ylabel="Damage", series=None):
+def _render_damage_chart(dates, values, *, title, ylabel="Damage", series=None, summary=None, detail_rows=None):
     """discord.File('plot.png') with the styled line chart, or None on
     failure. Pass `series=[(label, dates, values), ...]` for multi-line;
     legacy single-line callers keep the `dates, values` positional form."""
@@ -2558,13 +2560,13 @@ def _render_damage_chart(dates, values, *, title, ylabel="Damage", series=None):
             spine.set_visible(False)
         plt.title(
             title, color=INK, fontfamily="sans-serif",
-            fontweight="bold", fontsize=16, loc="left", pad=30,
+            fontweight="bold", fontsize=19, loc="left", pad=20,
         )
-        plt.ylabel(ylabel, color=INK, fontsize=12, fontweight="bold", labelpad=15)
-        plt.yticks(color=INK)
+        plt.ylabel(ylabel, color=INK, fontsize=15, fontweight="bold", labelpad=12)
+        plt.yticks(color=INK, fontsize=14)
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
-        ax.xaxis.set_major_locator(MaxNLocator(nbins=15))
-        plt.xticks(rotation=45, color=INK)
+        ax.xaxis.set_major_locator(MaxNLocator(nbins=7))
+        plt.xticks(rotation=25, color=INK, fontsize=13)
         ax.yaxis.set_major_formatter(FuncFormatter(_format_damage_axis))
         if len(series) > 1 and any(label for label, _, _ in series):
             legend = plt.legend(loc="upper left", facecolor="#f4e7d4", edgecolor="none")
@@ -2581,7 +2583,31 @@ def _render_damage_chart(dates, values, *, title, ylabel="Damage", series=None):
         panel.paste(chart, ((W-chart.width)//2, 16), chart)
         header = _art("overview").crop((0, 0, W, 218))
         _text(header, "Bear Trap", 512, 158, 335, size=48, title=True, minimum=24)
-        png = _combine([header, panel, _footer()])
+        parts = [header]
+        if summary is not None:
+            heading = _plain_row(76)
+            _text(heading, summary.title or title, 512, 38, 880, size=36, bold=True)
+            parts.append(heading)
+            for field in summary.fields:
+                label = field.name.replace("Difference in ", "Latest vs average: ")
+                for index, value in enumerate(str(field.value).replace("**", "").replace("`", "").splitlines()):
+                    line = _plain_row(65)
+                    _text(line, label if index == 0 else "", 65, 32, 465, size=28, anchor="lm")
+                    _text(line, value, 950, 32, 400, size=30, anchor="rm")
+                    parts.append(line)
+            if summary.footer.text:
+                note = _plain_row(60)
+                _text(note, summary.footer.text, 512, 30, 890, size=25)
+                parts.append(note)
+        parts.append(panel)
+        if detail_rows:
+            for date, trap, rank, damage, change in detail_rows:
+                line = _plain_row(65)
+                for value, x, width in ((date, 165, 195), (trap, 360, 155), (rank, 490, 95), (damage, 690, 245), (change, 900, 130)):
+                    _text(line, value, x, 32, width, size=27)
+                parts.append(line)
+        parts.append(_footer())
+        png = _combine(parts)
         return discord.File(io.BytesIO(png), filename="plot.png")
     except Exception as e:
         logger.error(f"Failed to generate chart: {e}")
@@ -2657,9 +2683,10 @@ def bear_player_history_embed(*, alliance_name: str, fid: int, nickname: str,
     )
 
     title = f"{chart_nick} — Damage over time" + (f" · Trap {hunting_trap}" if hunting_trap else "")
-    image_file = _render_damage_chart(dates, damages, title=title)
+    image_file = _render_damage_chart(dates, damages, title=title, summary=embed)
     if image_file is not None:
-        embed.set_image(url="attachment://plot.png")
+        from .watercolor_cards import image_only
+        embed = image_only(embed, "plot.png")
     return embed, image_file
 
 
@@ -5820,7 +5847,7 @@ class BearDamageEditView(discord.ui.View):
         return report_table_png("Bear Hunt", f"{self.alliance_name or self.alliance_id} · Trap {self.hunting_trap} · {self.date}",
             (("Rank", 95, 65, "mm"), ("Player", 145, 330, "lm"),
              ("Damage", 740, 240, "rm"), ("Status", 875, 155, "mm")), rows,
-            f"Total damage {format_damage_for_embed(self.total_damage or 0)} · Page {self.page+1}/{self._total_player_pages()}")
+            f"Total damage {format_damage_for_embed(self.total_damage) if self.total_damage is not None else 'Unknown'} · Page {self.page+1}/{self._total_player_pages()}")
 
     async def render_hunt(self, interaction):
         embed = self.build_record_embed()
@@ -5832,7 +5859,8 @@ class BearDamageEditView(discord.ui.View):
         except Exception:
             await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
             return
-        embed.set_image(url="attachment://bear-hunt.png")
+        from .watercolor_cards import image_only
+        embed = image_only(embed, "bear-hunt.png")
         file = discord.File(io.BytesIO(png), filename="bear-hunt.png")
         if interaction.response.is_done():
             await interaction.edit_original_response(embed=embed, view=self, content=None, attachments=[file])
@@ -6712,7 +6740,7 @@ class BearLeaderboardView(discord.ui.View):
             (("Rank", 90, 60, "mm"), ("Player", 135, 250, "lm"),
              ("Total Damage", 610, 210, "rm"), ("Hunts", 710, 100, "mm"),
              ("Average", 950, 175, "rm")), rows,
-            f"{self.SORT_LABELS[self.sort_mode]} · Page {self.page+1}/{self._total_pages()}")
+            f"{self.SORT_LABELS[self.sort_mode]} · {self.from_date or 'All time'} – {self.to_date or 'Present'} · Page {self.page+1}/{self._total_pages()}")
 
     async def render_report(self, interaction):
         import io
@@ -6722,7 +6750,8 @@ class BearLeaderboardView(discord.ui.View):
         except Exception:
             await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
             return
-        embed.set_image(url="attachment://bear-rankings.png")
+        from .watercolor_cards import image_only
+        embed = image_only(embed, "bear-rankings.png")
         file = discord.File(io.BytesIO(png), filename="bear-rankings.png")
         if interaction.response.is_done():
             await interaction.edit_original_response(embed=embed, view=self, attachments=[file])
