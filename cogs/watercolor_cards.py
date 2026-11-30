@@ -289,3 +289,40 @@ def scout_png(title,state,entries,footer=''):
         parts.append(row)
     parts.append(_footer(scout=True,footer=footer))
     return _combine(parts)
+
+
+def report_table_png(title, subtitle, columns, rows, footer=''):
+    """Render a bounded report using the original painted parchment and snow."""
+    rows = list(rows)
+    if len(rows) > 20:
+        raise ValueError("Report pages support at most 20 rows")
+    if not columns:
+        raise ValueError("Report requires columns")
+    # Keep the painted title ribbon and winter scenery, without state badges.
+    header = _art('overview').crop((0, 0, W, 218))
+    _text(header, title, 512, 158, 335, size=48, title=True, minimum=24)
+    parts = [header]
+    h = _plain_row(66)
+    _text(h, subtitle, 512, 32, 880, size=30, bold=True)
+    parts.append(h)
+    h = _plain_row(55)
+    for label, x, width, anchor in columns:
+        _text(h, label, x, 27, width, size=26, bold=True, anchor=anchor)
+    parts.append(h)
+    for values in rows:
+        h = _plain_row(67)
+        for value, (_, x, width, anchor) in zip(values, columns):
+            value = str(value)
+            color = BLUE if value.startswith('T11') else '#72518b' if value.startswith('T12') else MUTED if value == 'Unknown' else INK
+            _text(h, value, x, 33, width, size=28, color=color, anchor=anchor)
+        parts.append(h)
+    if not rows:
+        h = _plain_row(70)
+        _text(h, 'No records found', 512, 35, 850, size=30)
+        parts.append(h)
+    if footer:
+        h = _plain_row(55)
+        _text(h, footer, 512, 27, 900, size=22, color=MUTED)
+        parts.append(h)
+    parts.append(_footer())
+    return _combine(parts)
