@@ -22,7 +22,7 @@ def test_parse_player_board():
     ]})
     assert result[0]["chief_id"] == 123456789
     assert result[0]["score"] == 1000000
-    assert "#1" in summary_text(result)
+    assert "1. " in summary_text(result)
 
 
 def test_parse_alliance_board():
@@ -86,8 +86,8 @@ def test_scout_displays_all_20_rows():
     entries = [{"rank": i, "name": f"Chief{i}", "score": 100000-i}
                for i in range(1, 25)]
     out = scout_description(entries)
-    assert "#20" in out
-    assert "#21" not in out
+    assert "20. " in out
+    assert "21. " not in out
 
 
 def test_scout_ui_has_23_options_and_navigation():
@@ -192,3 +192,8 @@ async def test_comparison_returns_saved_results_when_budget_exhausted(tmp_path, 
     assert calls == [101]
     rows, error, source = await client.comparison_board(102, "pet_power")
     assert rows is None and "No saved ranking" in error
+
+
+def test_mixed_direction_ranking_line():
+    row = {"rank": 1, "name": "سعد", "score": 3394214555}
+    assert summary_text([row]) == "\u20661. \u2068سعد\u2069 3,394,214,555\u2069"

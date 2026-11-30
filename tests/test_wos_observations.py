@@ -7,9 +7,9 @@ from cogs.wos_observations import save_observation, fetch_changes
 def test_location_state_and_nested_hero_gear_history(tmp_path):
     db = str(tmp_path / "observations.sqlite")
     old = {"player": {"kid": 101, "x": 517, "y": 444, "nick_name": "A"},
-           "heroes": [{"name": "Gregory", "gear": [{"plus": 79, "mastery": 19}]}]}
+           "heroes": [{"name": "Gregory", "gear": [{"slot": "belt", "plus": 79, "mastery": 19}]}]}
     new = {"player": {"kid": 102, "x": 10, "y": 21, "nick_name": "B"},
-           "heroes": [{"name": "Gregory", "gear": [{"plus": 100, "mastery": 20}]}]}
+           "heroes": [{"name": "Gregory", "gear": [{"slot": "belt", "plus": 100, "mastery": 20}]}]}
     assert save_observation(123456789, old, path=db) == 0
     assert save_observation(123456789, new, path=db) == 6
     history = {field: (json.loads(before), json.loads(after))
@@ -51,3 +51,22 @@ def test_player_sync_uses_calendar_day_and_full_api_sections():
     assert "save_observation, fid, answer.payload" in source
     assert "rich_profile = with_include(profile, (" in source
     assert "'troops'" in source
+
+
+def test_reordered_heroes_compare_by_identity(tmp_path):
+    db = str(tmp_path / "observations.sqlite")
+    a = {"id": 1, "name": "Gregory", "level": 80, "gear": [{"slot": "belt", "plus": 75}]}
+    b = {"id": 2, "name": "Eleonora", "level": 70}
+    save_observation(1, {"heroes": [a, b]}, path=db)
+    changes = []
+    save_observation(1, {"heroes": [b, {**a, "gear": [{"slot": "belt", "plus": 79}]}]},
+                     path=db, changes_out=changes)
+    assert {row[0] for row in changes} == {"arena_lineup", "heroes[1].gear[0].plus"}
+    assert ("heroes[1].gear[0].plus", 75, 79) in changes
+
+
+def test_hidden_and_unidentified_equipment_is_not_compared(tmp_path):
+    db = str(tmp_path / "observations.sqlite")
+    save_observation(1, {"chief_gear": {"items": [{"slot": "belt", "tier": 2}]}}, path=db)
+    assert save_observation(1, {"chief_gear": {"hidden": True, "items": [{"slot": "belt", "tier": 0}]}}, path=db) == 0
+    assert save_observation(1, {"chief_gear": {"hidden": False, "items": [{"slot": "belt", "tier": 3}]}}, path=db) == 0

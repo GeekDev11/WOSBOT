@@ -1560,7 +1560,7 @@ def test_sync_detail_pages():
     rows = [(i, "Alpha", "Power", 10, 20) for i in range(12)]
     rows.append((99, "Bravo", "player.kills", 2, 3))
     selected, page, pages, count = sync.detail_page(rows, "Power", 99)
-    assert (len(selected), page, pages, count) == (2, 2, 3, 12)
+    assert (len(selected), page, pages, count) == (1, 11, 12, 12)
     assert sync.detail_page(rows, "Kills", 0)[0] == [rows[-1]]
     assert sync.detail_page(rows, "Troops", 0) == ([], 0, 1, 0)
 
@@ -1588,3 +1588,12 @@ def test_sync_report_filters_technical_fields_and_duplicate_gear():
     path = sync.report_path("heroes[0].gear[0].enhancement_level",
                             {"heroes": [{"name": "Gregory", "gear": [{"slot": "Gloves"}]}]})
     assert sync.report_label(path) == "Gregory · Gloves · Enhancement"
+
+
+def test_legacy_false_hero_changes_and_metadata_are_hidden():
+    rows = [(1, "A", "heroes[0:Eleonora].id", 1, 2),
+            (1, "A", "heroes[0:Eleonora].level", 70, 80),
+            (1, "A", "heroes[1:Gregory].level", 70, 80),
+            (1, "A", "heroes[1:Gregory].icon", "a", "b"),
+            (1, "A", "chief_gear[0].id", 1, 2)]
+    assert sync.clean_report_rows(rows) == [rows[2]]

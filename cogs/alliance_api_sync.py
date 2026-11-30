@@ -1009,12 +1009,17 @@ def report_category(path):
         return "Power"
     if leaf in {"kills", "kill", "kill_count", "total_kills", "kill_num"} and (key.startswith("player.") or "." not in key):
         return "Kills"
+    if key == "arena_lineup":
+        return "Arena lineup"
+    gameplay = {"level", "stars", "star", "star_label", "power", "tier", "quality",
+                "enhancement_level", "gear_level", "mastery_level", "mastery",
+                "plus", "exclusive_gear_level", "strength_level", "score", "fc_level"}
     if key.startswith("heroes"):
-        return "Heroes"
+        return "Heroes" if leaf in gameplay else "Other"
     if key.startswith("chief_gear"):
-        return "Chief gear"
-    if key.startswith("troops"):
-        return "Troops"
+        return "Chief gear" if leaf in gameplay else "Other"
+    if key.startswith(("troops", "expedition_troops", "player.troops", "player.expedition_troops")):
+        return "Troops" if leaf in {"tier", "level", "fc_level", "stars", "star"} else "Other"
     if key.startswith("ranks"):
         return "Rankings"
     if key.startswith("state") or (key.startswith("player.") and ("alliance" in leaf or leaf == "kid")):
@@ -1038,7 +1043,17 @@ def _numeric_delta(old, new):
 
 def clean_report_rows(rows):
     """Filter metadata and collapse identical gear-level aliases only."""
-    filtered = [row for row in rows if report_category(row[2]) != "Other"]
+    # Legacy reports may contain position-based false comparisons. Drop all
+    # changes from a hero slot whose identity changed in that stored report.
+    replaced = {(fid, re.match(r"^heroes\[\d+", path).group(0))
+                for fid, _, path, _, _ in rows
+                if re.match(r"^heroes\[\d+", path) and
+                path.rsplit(".", 1)[0].endswith("]") and
+                re.fullmatch(r"heroes\[\d+(?::[^\]]+)?\]\.(id|hero_id|name)", path)}
+    filtered = [row for row in rows if report_category(row[2]) != "Other" and
+                not any(row[0] == fid and row[2].startswith(prefix) and
+                        row[2][len(prefix):len(prefix)+1] in ("]", ":")
+                        for fid, prefix in replaced)]
     enhancements = {(fid, path.rsplit(".", 1)[0], str(old), str(new))
                     for fid, _, path, old, new in filtered if path.endswith(".enhancement_level")}
     return [row for row in filtered if not (
@@ -1062,7 +1077,7 @@ def report_summary(rows):
         if totals is not None:
             gain, loss = totals
             text.append(f"**{category}:** Net {gain + loss:+,}")
-    for category in ("Profile", "Heroes", "Chief gear", "Troops", "Membership", "Rankings"):
+    for category in ("Profile", "Heroes", "Arena lineup", "Chief gear", "Troops", "Membership", "Rankings"):
         count = len({row[0] for row in rows if report_category(row[2]) == category})
         if count:
             text.append(f"{category}: {count_text(count, 'member')}")
@@ -1121,17 +1136,22 @@ def results_embed(name, done, total, lines, result: RunResult, alliance=None) ->
     totals = report_totals(rows, "Power")
     if totals is not None:
         gain, loss = totals
-        embed.add_field(name="Power growth", value=f"**{gain + loss:+,}**", inline=True)
+        embed.add_field(name="Power growth", value=f"**{gain + loss:+,}**\nGained +{gain:,} · Lost {loss:,}", inline=False)
         embed.add_field(name="Members updated", value=str(len({r[0] for r in rows})), inline=True)
-        embed.add_field(name="Power gained", value=f"+{gain:,}", inline=True)
-        embed.add_field(name="Power lost", value=f"{loss:,}", inline=True)
+        losses = [(name, new-old, old) for _, name, path, old, new in rows
+                  if report_category(path) == "Power" and _numeric_delta(old, new) is not None and new < old]
+        if losses:
+            player, delta, old = min(losses, key=lambda x: x[1])
+            warning = " · Verify snapshot" if old > 0 and -delta >= old * .3 else ""
+            embed.add_field(name="Largest power loss",
+                            value=f"{discord.utils.escape_markdown(player)} {delta:,}{warning}", inline=False)
     elif rows:
         embed.add_field(name="Members updated", value=str(len({r[0] for r in rows})), inline=True)
     kills = report_totals(rows, "Kills")
     if kills is not None:
         embed.add_field(name="Kill growth", value=f"{sum(kills):+,}", inline=True)
     progression = []
-    for category in ("Profile", "Heroes", "Chief gear", "Troops", "Membership", "Rankings"):
+    for category in ("Profile", "Heroes", "Arena lineup", "Chief gear", "Troops", "Membership", "Rankings"):
         count = len({r[0] for r in rows if report_category(r[2]) == category})
         if count:
             progression.append(f"**{category}:** {count_text(count, 'member')}")
@@ -1144,7 +1164,7 @@ def results_embed(name, done, total, lines, result: RunResult, alliance=None) ->
         embed.add_field(name="No API data", value=count_text(len(missing), "member"), inline=True)
     troop = result.troop_summaries.get(str(alliance))
     if troop:
-        embed.add_field(name="Troop data coverage", value=f"{troop['complete']}/{troop['total']} complete · {troop['partial']} partial · {troop['unknown']} unknown\n{troop['pending']} pending checks", inline=False)
+        embed.add_field(name="Troop data coverage", value=f"{troop['complete']}/{troop['total']} complete · {troop['partial']} partial · {troop['unknown']} unknown\n{troop['pending']} refreshes pending (may overlap)", inline=False)
     if reason:
         embed.description += f"\n{theme.warnIcon} {reason}"
     return embed
@@ -1179,9 +1199,16 @@ def load_detail_report(message_id):
 
 def detail_page(rows, category, page, size=5):
     selected = [row for row in rows if category == "All" or report_category(row[2]) == category]
-    pages = max(1, (len(selected) + size - 1) // size)
+    groups = {}
+    for row in selected:
+        groups.setdefault(row[0], []).append(row)
+    chunks = []
+    # One player per page; split unusually long histories to respect Discord limits.
+    for group in groups.values():
+        chunks.extend(group[i:i+max(size, 10)] for i in range(0, len(group), max(size, 10)))
+    pages = max(1, len(chunks))
     page = max(0, min(page, pages - 1))
-    return selected[page * size:(page + 1) * size], page, pages, len(selected)
+    return chunks[page] if chunks else [], page, pages, len(selected)
 
 
 def _detail_access(interaction, guild_id, channel_id):
@@ -1199,10 +1226,14 @@ class SyncDetailView(discord.ui.View):
         self.name, self.rows = name, clean_report_rows(rows)
         rows = self.rows
         self.category, self.page = "All", 0
+        self.query = ""
+        self.sort_mode = "Player name"
         categories = ["All"] + [cat for cat in (
-            "Power", "Kills", "Profile", "Heroes", "Chief gear", "Troops", "Membership", "Rankings", "Diagnostics")
+            "Power", "Kills", "Profile", "Heroes", "Arena lineup", "Chief gear", "Troops", "Membership", "Rankings", "Diagnostics")
             if any(report_category(row[2]) == cat for row in rows)]
         self.categories.options = [discord.SelectOption(label=cat, value=cat) for cat in categories]
+        self.categories.row = 0
+        self.sort_players.row = 1
 
     async def interaction_check(self, interaction):
         if interaction.user.id == self.user_id and _detail_access(interaction, self.guild_id, self.channel_id):
@@ -1211,14 +1242,30 @@ class SyncDetailView(discord.ui.View):
         return False
 
     def render(self):
-        rows, self.page, pages, count = detail_page(self.rows, self.category, self.page)
+        filtered = [row for row in self.rows if not self.query or
+                    self.query.casefold() in str(row[1]).casefold() or self.query == str(row[0])]
+        if self.sort_mode == "Player name":
+            filtered.sort(key=lambda row: (str(row[1]).casefold(), row[0]))
+        else:
+            scores = {}
+            for fid, _, path, old, new in filtered:
+                if report_category(path) in ("Power", "Kills") and _numeric_delta(old, new) is not None:
+                    delta = new-old
+                    score = abs(delta) if self.sort_mode == "Largest change" else delta if self.sort_mode == "Largest gain" else -delta
+                    scores[fid] = max(scores.get(fid, -float("inf")), score)
+            filtered.sort(key=lambda row: (-scores.get(row[0], -float("inf")), str(row[1]).casefold(), row[0]))
+        rows, self.page, pages, count = detail_page(filtered, self.category, self.page)
         self.previous.disabled = self.page == 0
         self.next.disabled = self.page >= pages - 1
         for option in self.categories.options:
             option.default = option.value == self.category
+        for option in self.sort_players.options:
+            option.default = option.value == self.sort_mode
         embed = discord.Embed(title=f"Sync details: {self.name}"[:256],
                               description=f"{self.category} · {count} changes · Page {self.page + 1}/{pages}",
                               color=theme.emColor1)
+        if self.query:
+            embed.description += "\nSearch: " + discord.utils.escape_markdown(self.query)
         grouped = {}
         for fid, name, path, old, new in rows:
             delta = _numeric_delta(old, new)
@@ -1248,26 +1295,51 @@ class SyncDetailView(discord.ui.View):
         self.category, self.page = select.values[0], 0
         await interaction.response.edit_message(embed=self.render(), view=self)
 
-    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary)
+    @discord.ui.select(placeholder="Sort players", options=[
+        discord.SelectOption(label="Player name"), discord.SelectOption(label="Largest change"),
+        discord.SelectOption(label="Largest gain"), discord.SelectOption(label="Largest loss")])
+    async def sort_players(self, interaction, select):
+        self.sort_mode, self.page = select.values[0], 0
+        await interaction.response.edit_message(embed=self.render(), view=self)
+
+    @discord.ui.button(label="Search", style=discord.ButtonStyle.secondary, row=2)
+    async def search_player(self, interaction, button):
+        await interaction.response.send_modal(SyncSearchModal(self))
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, row=2)
     async def previous(self, interaction, button):
         self.page -= 1
         await interaction.response.edit_message(embed=self.render(), view=self)
 
-    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, row=2)
     async def next(self, interaction, button):
         self.page += 1
         await interaction.response.edit_message(embed=self.render(), view=self)
 
-    @discord.ui.button(label="Export CSV", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Export CSV", style=discord.ButtonStyle.secondary, row=3)
     async def export(self, interaction, button):
         await interaction.response.send_message(
             file=discord.File(io.BytesIO(report_csv(self.rows)), filename="player-sync-changes.csv"),
             ephemeral=True)
 
-    @discord.ui.button(label="Close", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.secondary, row=3)
     async def close(self, interaction, button):
         await interaction.response.edit_message(content="Report closed.", embed=None, view=None)
         self.stop()
+
+
+class SyncSearchModal(discord.ui.Modal, title="Find player"):
+    query = discord.ui.TextInput(label="Player name or ID (blank for all)", required=False, max_length=100)
+
+    def __init__(self, detail):
+        super().__init__(timeout=menu_timeout())
+        self.detail = detail
+
+    async def on_submit(self, interaction):
+        if not await self.detail.interaction_check(interaction):
+            return
+        self.detail.query, self.detail.page = str(self.query.value).strip(), 0
+        await interaction.response.edit_message(embed=self.detail.render(), view=self.detail)
 
 
 class SyncDetailButton(discord.ui.View):

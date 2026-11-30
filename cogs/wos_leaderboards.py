@@ -96,7 +96,10 @@ def summary_text(entries, max_rows=15):
         score = item["score"]
         shown = f"{score:,}" if isinstance(score, int) else str(score) if score is not None else "—"
         name = item["name"].replace("  ", " ").replace("`", "'")
-        out.append(f"**#{item['rank']}** {name[:65]} — {shown}")
+        # Isolate the whole line LTR and the nickname independently.
+        name = "".join(c for c in name if c not in "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\r\n")
+        name = discord.utils.escape_markdown(name[:65])
+        out.append(f"\u2066{item['rank']}. \u2068{name}\u2069 {shown}\u2069")
     return "\n".join(out) or "No results reported."
 
 

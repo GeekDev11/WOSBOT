@@ -47,6 +47,70 @@ def _volatile(path):
     return leaf in EXCLUDED_CHANGE_KEYS or leaf.endswith(("_checked_at", "_cached_at", "_fetched_at", "_updated_at"))
 
 
+def _identity(row, path):
+    if not isinstance(row, dict):
+        return None
+    leaf = path.rsplit(".", 1)[-1]
+    if leaf == "heroes":
+        keys = ("id", "hero_id", "name")
+    elif leaf in ("troops", "expedition_troops"):
+        keys = ("kind", "type")
+    elif leaf in ("gear", "items") and ("heroes" in path or "chief_gear" in path):
+        keys = ("slot", "position", "gear_type", "type", "name")
+    elif leaf == "chief_gear":
+        keys = ("slot", "position", "type", "name")
+    elif leaf in ("skill_levels", "skills"):
+        keys = ("skill_id", "id", "slot", "name")
+    elif leaf in ("gems", "charms"):
+        keys = ("slot", "position", "index")
+    elif "ranks" in path:
+        keys = ("chief_id", "uid", "aid", "alliance_id", "board", "category")
+    else:
+        return None
+    for key in keys:
+        val = row.get(key)
+        if isinstance(val, (str, int)) and not isinstance(val, bool) and str(val).strip():
+            v = str(val).strip().casefold()
+            if leaf in ("troops", "expedition_troops"):
+                v = {"inf": "infantry", "lan": "lancer", "mm": "marksman"}.get(v, v)
+            return v
+    return None
+
+
+def _indexed(rows, path):
+    result = {}
+    for index, row in enumerate(rows):
+        identity = _identity(row, path)
+        if identity is None or identity in result:
+            return None
+        result[identity] = (index, row)
+    return result
+
+
+def _changes(previous, current, path=""):
+    """Match structured rows by verified identity, never array position."""
+    if previous is None or current is None or _volatile(path):
+        return
+    if isinstance(previous, dict) and isinstance(current, dict):
+        if current.get("hidden") is True or previous.get("hidden") is True:
+            return
+        for key in current.keys() & previous.keys():
+            yield from _changes(previous[key], current[key], f"{path}.{key}" if path else key)
+    elif isinstance(previous, list) and isinstance(current, list):
+        old, new = _indexed(previous, path), _indexed(current, path)
+        if old is None or new is None:
+            return
+        if path == "heroes" and old and new and list(old) != list(new):
+            yield ("arena_lineup", ", ".join(str(row.get("name") or key) for key, (_, row) in old.items()),
+                   ", ".join(str(row.get("name") or key) for key, (_, row) in new.items()))
+        for key, (index, row) in new.items():
+            if key in old:
+                yield from _changes(old[key][1], row, f"{path}[{index}]")
+    elif not isinstance(previous, (dict, list)) and not isinstance(current, (dict, list)):
+        if previous != current:
+            yield path, previous, current
+
+
 def save_observation(chief_id, payload, *, source="whiteoutstats", observed_at=None, path=DB_PATH, changes_out=None):
     """Append every valid observation; record changes for values seen in both snapshots."""
     sections = _normalise(payload)
@@ -85,13 +149,11 @@ def save_observation(chief_id, payload, *, source="whiteoutstats", observed_at=N
             "INSERT INTO observations(chief_id, observed_at, source, payload_json) VALUES (?, ?, ?, ?)",
             (int(chief_id), observed_at, source, json.dumps(merged, ensure_ascii=False, sort_keys=True)))
         new_id = cursor.lastrowid
-        old_fields, new_fields = _flatten(previous), _flatten(merged)
         changes = [
             (int(chief_id), new_id, observed_at, field,
-             json.dumps(old_fields[field], ensure_ascii=False),
-             json.dumps(value, ensure_ascii=False))
-            for field, value in new_fields.items()
-            if field in old_fields and old_fields[field] != value and not _volatile(field)
+             json.dumps(before, ensure_ascii=False),
+             json.dumps(after, ensure_ascii=False))
+            for field, before, after in _changes(previous, sections)
         ]
         db.executemany(
             "INSERT INTO observation_changes(chief_id, observation_id, observed_at, path, old_json, new_json) "
