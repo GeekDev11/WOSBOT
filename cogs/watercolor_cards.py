@@ -213,8 +213,9 @@ def _svs_row(label,left,right,a,b,first,second,*,index):
     row=source_row.resize((W,h),Image.Resampling.LANCZOS)
     _paper(row,(179,9,967,h-9))
     label=str(label)
-    _text(row,label,574,24,752,size=28,bold=True)
-    if _pending(label,a,b):
+    pending = _pending(label,a,b)
+    _text(row,label.split(' · ',1)[0] if pending else label,574,24,752,size=28,bold=True)
+    if pending:
         _text(row,'Not started',574,86,725,size=31,color=MUTED)
         return row
     if not number(a) and not number(b):
@@ -265,7 +266,11 @@ def card_png(title,first,second,rows,footer='',*,full_scores=False):
                 parts.append(_overview_row(*r,first,second,OV_LABELS.index(label),full_scores=full_scores))
             else:
                 parts.append(_comparison_row(*r,first,second,full_scores=full_scores))
-    parts.append(_footer(svs=svs,footer="" if svs else footer))
+    if footer and not svs:
+        note = _plain_row(65)
+        _text(note,footer,512,32,890,size=24,color=MUTED)
+        parts.append(note)
+    parts.append(_footer(svs=svs))
     return _combine(parts)
 
 
@@ -287,7 +292,11 @@ def scout_png(title,state,entries,footer=''):
         _text(row,name,142,35,475,size=32,anchor='lm')
         _text(row,fmt(entry.get('score')),950,35,325,size=31,color=BLUE,bold=True,anchor='rm')
         parts.append(row)
-    parts.append(_footer(scout=True,footer=footer))
+    if footer:
+        note = _plain_row(55)
+        _text(note,footer,512,27,890,size=24,color=MUTED)
+        parts.append(note)
+    parts.append(_footer(scout=True))
     return _combine(parts)
 
 
@@ -311,10 +320,12 @@ def report_table_png(title, subtitle, columns, rows, footer=''):
     parts.append(h)
     for values in rows:
         h = _plain_row(67)
-        for value, (_, x, width, anchor) in zip(values, columns):
+        for value, (label, x, width, anchor) in zip(values, columns):
             value = str(value)
             color = BLUE if value.startswith('T11') else '#72518b' if value.startswith('T12') else MUTED if value == 'Unknown' else INK
-            _text(h, value, x, 33, width, size=28, color=color, anchor=anchor)
+            if str(label).casefold() == 'change':
+                color = '#39764c' if value.startswith('+') else RED if value.startswith('-') else MUTED
+            _text(h, value, x, 33, width, size=30, color=color, anchor=anchor)
         parts.append(h)
     if not rows:
         h = _plain_row(70)
