@@ -10,6 +10,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from .chief_stalker import basic_fields
+from .bot_level_mapping import format_furnace_level
 
 DB_PATH = Path("db/whiteoutstats.sqlite")
 
@@ -95,18 +96,22 @@ def history_report_rows(rows):
     if not rows:
         return []
     recent, old = rows[0], rows[-1]
-    def fmt(value):
-        return f"{value:,}" if type(value) is int else "Not reported"
+    def fmt(value, label):
+        if type(value) is not int:
+            return "Not reported"
+        return format_furnace_level(value) if label == "Furnace" else f"{value:,}"
     result = []
     for label, col in (("Power", 1), ("Kills", 2), ("Furnace", 3)):
         a, b = recent[col], old[col]
         change = f"{a-b:+,}" if len(rows) >= 2 and type(a) is int and type(b) is int and a != b else (
             "0" if len(rows) >= 2 and type(a) is int and type(b) is int else "—")
-        result.append((label, fmt(b) if len(rows) >= 2 else "—", fmt(a), change))
+        if label == "Furnace":
+            change = "Unchanged" if change == "0" else ("Upgraded" if a > b else "Decreased") if change != "—" else "—"
+        result.append((label, fmt(b, label) if len(rows) >= 2 else "—", fmt(a, label), change))
     return result
 
 
-def history_report_png(chief_id, rows):
+def history_report_png(chief_id, rows, nickname=None):
     from .watercolor_cards import report_table_png
     def date(row):
         try:
@@ -118,16 +123,26 @@ def history_report_png(chief_id, rows):
         footer = f"{date(rows[-1])} → {date(rows[0])} UTC"
     elif rows:
         footer = f"{date(rows[0])} UTC · Need two snapshots for growth"
-    return report_table_png("Player History", f"Chief {chief_id} · {len(rows)} observations",
+    subtitle = f"{nickname} · {chief_id}" if nickname else f"Chief {chief_id}"
+    return report_table_png("Player History", f"{subtitle} · {len(rows)} observations",
         (("Statistic", 65, 200, "lm"), ("Earlier", 425, 180, "rm"),
          ("Latest", 680, 200, "rm"), ("Change", 950, 230, "rm")),
-        history_report_rows(rows), footer)
+        history_report_rows(rows), footer + " · Recorded snapshots, not login times")
+
+
+def latest_history_name(chief_id, path=DB_PATH):
+    if not Path(path).exists():
+        return None
+    with closing(sqlite3.connect(path, timeout=5)) as db:
+        row = db.execute("SELECT nickname FROM wos_player_history WHERE chief_id=? AND nickname IS NOT NULL ORDER BY source_cached_at DESC LIMIT 1", (int(chief_id),)).fetchone()
+    return row[0] if row else None
 
 
 async def history_report_file(chief_id, rows, embed):
     import io
     try:
-        png = await asyncio.to_thread(history_report_png, chief_id, rows)
+        nickname = await asyncio.to_thread(latest_history_name, chief_id) if rows else None
+        png = await asyncio.to_thread(history_report_png, chief_id, rows, nickname)
     except Exception:
         return None
     embed.set_image(url="attachment://player-history.png")
@@ -157,6 +172,9 @@ class WosPlayerHistory(commands.Cog):
         embed.add_field(name="Saved observations", value=str(len(rows)))
         embed.set_footer(text="Historical changes reflect source snapshots, not actual login times")
         file = await history_report_file(chief_id, rows, embed)
+        if file:
+            from .watercolor_cards import image_only
+            embed = image_only(embed, "player-history.png")
         await interaction.followup.send(embed=embed, ephemeral=True, view=intelligence_result_view(interaction),
                                         **({"file": file} if file else {}))
 
