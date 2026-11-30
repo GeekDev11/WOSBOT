@@ -1252,7 +1252,8 @@ class MinisterMenu(commands.Cog):
             logger.exception("Could not render minister schedule")
             files = []
         if files:
-            embed.set_image(url="attachment://minister-schedule-1.png")
+            from .watercolor_cards import image_only
+            embed = image_only(embed, "minister-schedule-1.png")
             await interaction.followup.send(embed=embed, files=files, ephemeral=True)
         else:
             await interaction.followup.send(embed=embed, ephemeral=True)
