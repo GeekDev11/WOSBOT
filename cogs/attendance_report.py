@@ -669,7 +669,7 @@ class AttendanceReport(commands.Cog):
 
     async def show_matplotlib_report(self, interaction: discord.Interaction, alliance_id: int, session_name: str,
                                    is_preview=False, selected_players=None, session_id=None, marking_view=None):
-        """Show attendance records as a Matplotlib table image"""
+        """Show attendance records using the bundled watercolor report artwork."""
         try:
             # Get alliance name
             alliance_name = await self._get_alliance_name(alliance_id)
@@ -788,112 +788,53 @@ class AttendanceReport(commands.Cog):
             sort_key = self._get_sort_function(sort_preference)
             records = sorted(records, key=sort_key)
 
-            # Generate Matplotlib table image - different headers for preview vs full
+            # Render all records, in bounded illustrated pages. Keep the
+            # original text report and export formats available.
+            import asyncio
+            from .watercolor_cards import report_table_png
+            from PIL import Image
             if is_preview:
-                headers = ["Player", "Status", "Points"]
-                table_color = '#28a745'  # Green for preview
+                columns = (("Player", 65, 420, "lm"), ("Status", 610, 180, "mm"),
+                           ("Points", 950, 200, "rm"))
             else:
-                headers = ["Player", "Status", "Last Event", "Points", "Marked By"]
-                table_color = '#1f77b4'  # Blue for full report
-            table_data = []
-            
-            fix_arabic = _reshape_for_chart  # version-gated: matplotlib 3.11+ shapes RTL itself
-
-            def wrap_text(text, width=20):
-                if not text:
-                    return ""
-                lines = []
-                for part in str(text).split('\n'):
-                    while len(part) > width:
-                        lines.append(part[:width])
-                        part = part[width:]
-                    lines.append(part)
-                return '\n'.join(lines)
-
+                columns = (("Player", 65, 220, "lm"), ("Status", 310, 120, "mm"),
+                           ("Last Event", 495, 230, "mm"), ("Points", 730, 100, "rm"),
+                           ("Marked By", 955, 200, "rm"))
+            cells = []
             for row in records:
+                name = row[1] or "Unknown"
+                status = str(row[2]).replace("_", " ").title()
+                points = f"{row[3]:,}" if row[3] else "0"
                 if is_preview:
-                    # Preview mode - 3 columns
-                    status_display = {
-                        "present": "Present",
-                        "absent": "Absent"
-                    }.get(row[2], row[2])
-                    
-                    table_data.append([
-                        wrap_text(fix_arabic(row[1] or "Unknown")),
-                        wrap_text(fix_arabic(status_display)),
-                        wrap_text(f"{row[3]:,}" if row[3] else "0")
-                    ])
+                    cells.append((name, status, points))
                 else:
-                    # Full report - 5 columns (Date column removed)
-                    table_data.append([
-                        wrap_text(fix_arabic(row[1] or "Unknown")),
-                        wrap_text(fix_arabic(row[2].replace('_', ' ').title())),
-                        wrap_text(fix_arabic(row[4] if row[4] else "N/A"), width=40),
-                        wrap_text(f"{row[3]:,}" if row[3] else "0"),
-                        wrap_text(fix_arabic(row[6] or "Unknown"))
-                    ])
+                    cells.append((name, status, row[4] or "N/A", points, row[6] or "Unknown"))
 
-            # Calculate figure height based on number of rows
-            row_height = 0.6 if not is_preview else 0.5
-            header_height = 2
-            fig_height = min(header_height + len(table_data) * row_height, 25 if not is_preview else 20)
-            
-            # Adjust figure width for preview mode
-            fig_width = 10 if is_preview else 13
-            
-            fig, ax = plt.subplots(figsize=(fig_width, fig_height))
-            # Close in finally so an error mid-render (table build / savefig)
-            # never leaks the figure — matplotlib figures are process-global.
-            try:
-                ax.axis('off')
+            def render_pages():
+                # Preserve every record, without silently truncating the roster.
+                pages = max(1, (len(cells) + 19) // 20)
+                images = []
+                for idx in range(pages):
+                    png = report_table_png("Attendance Report",
+                        f"{alliance_name} · {session_name}", columns,
+                        cells[idx*20:(idx+1)*20],
+                        f"Page {idx+1}/{pages} · Present {present_count} · Absent {absent_count}")
+                    with Image.open(BytesIO(png)) as source:
+                        images.append(source.convert("RGB"))
+                combined = Image.new("RGB", (images[0].width, sum(im.height for im in images)))
+                y = 0
+                for im in images:
+                    combined.paste(im, (0, y))
+                    y += im.height
+                stream = BytesIO()
+                combined.save(stream, format="PNG", optimize=True)
+                return stream.getvalue()
 
-                # Format title with event type and date
-                title_text = f'Attendance Report - {alliance_name} | {session_name}'
-                if event_type:
-                    title_text += f' [{event_type_display(event_type)[0]}]'
-                if event_date:
-                    if isinstance(event_date, str):
-                        date_str = event_date.split('T')[0] if 'T' in event_date else event_date.split()[0]
-                    else:
-                        try:
-                            date_str = event_date.strftime("%Y-%m-%d")
-                        except Exception:
-                            date_str = str(event_date)
-                    title_text += f' | Date: {date_str}'
-
-                ax.text(0.5, 0.98, title_text,
-                       transform=ax.transAxes, fontsize=16 if not is_preview else 14, color=table_color,
-                       ha='center', va='top', weight='bold')
-
-                # Create table with adjusted position to avoid title overlap
-                table = ax.table(
-                    cellText=table_data,
-                    colLabels=headers,
-                    cellLoc='left',
-                    loc='upper center',
-                    bbox=[0, -0.05, 1, 0.90],  # Move down and reduce height to avoid title
-                    colColours=[table_color]*len(headers)
-                )
-                table.auto_set_font_size(False)
-                table.set_fontsize(12)
-                table.scale(1, 1.5)
-
-                # Set larger width for columns - only for full report
-                if not is_preview:
-                    nrows = len(table_data) + 1
-                    for row in range(nrows):
-                        cell = table[(row, 2)]
-                        cell.set_width(0.35)
-                        cell = table[(row, 4)]
-                        cell.set_width(0.25)
-
-                img_buffer = BytesIO()
-                plt.savefig(img_buffer, format='png', bbox_inches='tight')
-            finally:
-                plt.close(fig)
-            img_buffer.seek(0)
-
-            file = discord.File(img_buffer, filename="attendance_report.png")
+            image_bytes = await asyncio.to_thread(render_pages)
+            # Use text mode rather than dropping rows when an attachment is too large.
+            if len(image_bytes) > 8 * 1024 * 1024:
+                raise ValueError("Attendance image exceeds report attachment budget")
+            file = discord.File(BytesIO(image_bytes), filename="attendance_report.png")
 
             # Format embed title with event type
             embed_title = f"{theme.chartIcon} Attendance Report - {alliance_name}"
@@ -985,11 +926,7 @@ class AttendanceReport(commands.Cog):
 
                 async def post_callback(post_interaction: discord.Interaction):
                     # Create a fresh file for posting
-                    img_buffer_copy = BytesIO()
-                    img_buffer.seek(0)
-                    img_buffer_copy.write(img_buffer.read())
-                    img_buffer_copy.seek(0)
-                    file_for_channel = discord.File(img_buffer_copy, filename="attendance_report.png")
+                    file_for_channel = discord.File(BytesIO(image_bytes), filename="attendance_report.png")
 
                     channel_view = ChannelSelectView(self, [embed], image_file=file_for_channel)
                     await post_interaction.response.send_message(
