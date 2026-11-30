@@ -816,9 +816,9 @@ class AttendanceReport(commands.Cog):
                 images = []
                 for idx in range(pages):
                     png = report_table_png("Attendance Report",
-                        f"{alliance_name} · {session_name}", columns,
+                        f"{alliance_name} · {session_name}" + (f" · {event_type_display(event_type)[0]}" if event_type else ""), columns,
                         cells[idx*20:(idx+1)*20],
-                        f"Page {idx+1}/{pages} · Present {present_count} · Absent {absent_count}")
+                        f"Page {idx+1}/{pages} · Total {len(records)} · Present {present_count} · Absent {absent_count}")
                     with Image.open(BytesIO(png)) as source:
                         images.append(source.convert("RGB"))
                 combined = Image.new("RGB", (images[0].width, sum(im.height for im in images)))
@@ -848,7 +848,8 @@ class AttendanceReport(commands.Cog):
                 description=description_text,
                 color=theme.emColor3 if is_preview else discord.Color.blue()
             )
-            embed.set_image(url="attachment://attendance_report.png")
+            from .watercolor_cards import image_only
+            embed = image_only(embed, "attendance_report.png")
 
             # Create view based on mode
             if is_preview:
