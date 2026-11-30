@@ -7,6 +7,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from . import alliance_api_sync as sync
+from .pimp_my_bot import menu_timeout
+from . import state_comparison_cards as cards
 
 API_BASE = "https://api.whiteoutstats.com"
 
@@ -45,6 +47,32 @@ def parse_scores(payload):
 
 def show_score(value):
     return f"{value:,}" if isinstance(value, int) and not isinstance(value, bool) else "Not reported"
+
+
+class SvsShareView(discord.ui.View):
+    def __init__(self, user_id, embed, info):
+        super().__init__(timeout=menu_timeout())
+        self.user_id, self.embed, self.info = user_id, embed, info
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id == self.user_id:
+            return True
+        await interaction.response.send_message("Open your own scoreboard.", ephemeral=True)
+        return False
+
+    async def deliver(self, interaction, private):
+        png = await asyncio.to_thread(cards.card_png, "SvS preparation", self.info["state"],
+                                      self.info["opponent"], cards.svs_rows(self.info),
+                                      "Whiteout Stats · API snapshot", full_scores=True)
+        await cards.deliver(interaction, self.embed, png, private=private)
+
+    @discord.ui.button(label="Share", style=discord.ButtonStyle.primary)
+    async def share(self, interaction, button):
+        await self.deliver(interaction, False)
+
+    @discord.ui.button(label="Export Image", style=discord.ButtonStyle.secondary)
+    async def export(self, interaction, button):
+        await self.deliver(interaction, True)
 
 
 class WosSvs(commands.Cog):
@@ -125,7 +153,7 @@ class WosSvs(commands.Cog):
                 inline=False,
             )
         embed.set_footer(text="Scores are cached and typically refreshed by the provider every five minutes")
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        await interaction.followup.send(embed=embed, ephemeral=True, view=SvsShareView(interaction.user.id, embed, info))
 
 
 async def setup(bot):

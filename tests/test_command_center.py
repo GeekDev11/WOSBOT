@@ -1093,3 +1093,19 @@ async def test_main_center_button_responds_when_route_raises(monkeypatch):
     assert len(messages) == 1
     assert messages[0][1]["ephemeral"] is True
     assert "couldn't be opened" in messages[0][0]
+
+
+def test_state_comparison_pairs_actual_ranks_and_missing_scores():
+    from cogs.state_comparison_cards import ranked_rows, comparison_summary, rank_totals
+    rows = ranked_rows([{"rank": 2, "name": "B", "score": 10}, {"rank": 1, "name": "سعد", "score": 20}],
+                       [{"rank": 1, "name": "A", "score": 30}])
+    assert rows[0] == ("Rank 1", "سعد", "A", 20, 30)
+    assert rows[1][4] is None
+    assert comparison_summary(rows) == (0, 1, 0, 19)
+    assert rank_totals(rows) == (None, None)
+
+
+def test_comparison_image_is_png():
+    from cogs.state_comparison_cards import card_png
+    image = card_png("Expert Power", 1493, 1501, [("Rank 1", "سعد", "A", 20, 30)])
+    assert image.startswith(b"\x89PNG")

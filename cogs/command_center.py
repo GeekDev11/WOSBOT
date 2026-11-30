@@ -229,17 +229,18 @@ class StateCompareModal(discord.ui.Modal):
         if not one.isascii() or not one.isdecimal() or not two.isascii() or not two.isdecimal():
             await interaction.response.send_message("Enter two positive numeric state numbers.", ephemeral=True)
             return
+        if int(one) == int(two):
+            await interaction.response.send_message("Choose two different states.", ephemeral=True)
+            return
         if min(int(one), int(two)) < 1:
             await interaction.response.send_message("State numbers must be positive.", ephemeral=True)
             return
         view = StateComparisonCategoryView(self.cog, interaction.user.id, int(one), int(two))
-        await safe_edit_message(
-            interaction, embed=view.build_embed(), view=view, content=None,
-        )
+        await view.open_overview(interaction)
 
 
 class StateComparisonCategoryView(discord.ui.View):
-    """Keep the selected states while browsing available leaderboard categories."""
+    """Private comparison viewer; share only explicitly selected results."""
     def __init__(self, cog, user_id, first, second):
         super().__init__(timeout=menu_timeout())
         from .wos_leaderboards import SCOUT_BOARDS, scout_label
@@ -247,111 +248,219 @@ class StateComparisonCategoryView(discord.ui.View):
         self.first, self.second = int(first), int(second)
         self.board = None
         self.cache = {}
+        self.snapshots = None
+        self.mode = "Overview"
+        self.page = 0
+        self.rows = []
+        self.footer = ""
+        self.png = None
+        self.last_embed = None
         self.lock = asyncio.Lock()
         select = discord.ui.Select(
-            placeholder="Choose a ranking category",
-            row=0,
+            placeholder="Choose a ranking category", row=0,
             options=[discord.SelectOption(label=scout_label(slug)[:100], value=slug)
-                     for slug in SCOUT_BOARDS],
-        )
+                     for slug in SCOUT_BOARDS])
         self.category_selector = select
         select.callback = self.select_category
         self.add_item(select)
 
     def build_embed(self, lines=None):
         from .wos_leaderboards import scout_label
-        heading = (f"State {self.first} vs State {self.second}"
-                   + (f" · {scout_label(self.board)}" if self.board else ""))
-        description = (f"**States:** {self.first} and {self.second}\n"
-                       "Choose a ranking category below to compare their top 20 entries. "
-                       "Switch categories without entering the states again.")
-        if lines:
-            description += "\n\n" + "\n".join(lines)
-        embed = discord.Embed(title=heading, description=description, color=theme.emColor1)
-        embed.set_footer(text="Whiteout Stats snapshots · API usage is limited by your configured budget")
+        heading = f"State {self.first} vs State {self.second}"
+        label = scout_label(self.board) + " · Top 20" if self.mode == "Rankings" and self.board else self.mode
+        embed = discord.Embed(title=heading + " · " + label,
+                              description="\n".join(lines) if lines else "Select a comparison view.",
+                              color=theme.emColor1)
+        embed.set_footer(text=self.footer or "Whiteout Stats · API snapshot")
         return embed
 
     async def interaction_check(self, interaction):
         return await authorized(interaction, self.user_id)
 
-    async def select_category(self, interaction):
+    async def _load_snapshots(self):
+        if self.snapshots is None:
+            scout = self.cog.bot.get_cog("WosStateScout")
+            if scout is None:
+                return ["State aggregates unavailable."]
+            results = await asyncio.gather(scout.state_snapshot(self.first), scout.state_snapshot(self.second))
+            errors = [f"State {state}: {result[2]}" for state, result in zip((self.first,self.second),results) if result[2]]
+            if errors:
+                return errors
+            self.snapshots = results
+        return []
+
+    async def open_overview(self, interaction):
+        await self._change(interaction, "Overview")
+
+    async def _change(self, interaction, mode, board=None):
+        from . import state_comparison_cards as cards
+        from .wos_leaderboards import scout_label
+        import io
         if self.lock.locked():
             await interaction.response.send_message("A comparison is already running.", ephemeral=True)
             return
-        from .wos_leaderboards import SCOUT_BOARDS
-        board = self.category_selector.values[0]
-        if board not in SCOUT_BOARDS:
-            await interaction.response.send_message("Unsupported ranking category.", ephemeral=True)
-            return
         async with self.lock:
             await interaction.response.defer()
-            self.board = board
-            if board in self.cache:
-                lines = self.cache[board]
-            else:
-                client = self.cog.bot.get_cog("WosLeaderboards")
-                if client is None:
-                    lines = ["Whiteout Stats leaderboards are not loaded."]
+            self.mode, self.page = mode, 0
+            if board is not None:
+                self.board = board
+            self.rows, self.png = [], None
+            self.footer = "Whiteout Stats · API snapshot, not live"
+            lines = []
+            try:
+                if mode in ("Overview", "More Stats"):
+                    errors = await self._load_snapshots()
+                    if errors:
+                        lines = errors
+                    else:
+                        self.rows = cards.aggregate_rows(self.snapshots[0][0], self.snapshots[1][0], mode == "More Stats")
+                elif mode == "Rankings":
+                    client = self.cog.bot.get_cog("WosLeaderboards")
+                    if client is None:
+                        lines = ["Whiteout Stats leaderboards are not loaded."]
+                    elif board in self.cache:
+                        self.rows, self.footer = self.cache[board]
+                    else:
+                        existing = [r[1].get(board) for r in self.snapshots] if self.snapshots else [None, None]
+                        async def load(state, rows):
+                            if rows is not None:
+                                return rows, None, "Combined API snapshot"
+                            if hasattr(client, "comparison_board"):
+                                return await client.comparison_board(state, board)
+                            entries, error = await client.fetch_board(state, board, 20)
+                            return entries, error, None
+                        results = await asyncio.gather(load(self.first,existing[0]),load(self.second,existing[1]))
+                        lines = [f"State {state}: {r[1]}" for state,r in zip((self.first,self.second),results) if r[1]]
+                        if not lines:
+                            self.rows = cards.ranked_rows(results[0][0] or [], results[1][0] or [])
+                            self.footer = " · ".join(str(r[2] or "API snapshot") for r in results)
+                            self.cache[board] = (self.rows, self.footer)
                 else:
-                    try:
-                        if hasattr(client, "comparison_board"):
-                            results = await asyncio.gather(
-                                client.comparison_board(self.first, board),
-                                client.comparison_board(self.second, board),
-                            )
+                    svs = self.cog.bot.get_cog("WosSvs")
+                    if svs is None:
+                        lines = ["SvS client is unavailable."]
+                    else:
+                        matchup, error = await svs.fetch(self.first)
+                        if error:
+                            lines = [error]
+                        elif matchup.get("bye") or str(matchup.get("opponent")) != str(self.second):
+                            lines = ["These states are not matched in the current SvS."]
                         else:
-                            # Compatibility for older embedded integrations.
-                            original = await asyncio.gather(
-                                client.fetch_board(self.first, board, 20),
-                                client.fetch_board(self.second, board, 20),
-                            )
-                            results = [(entries, error, None) for entries, error in original]
-                        lines = []
-                        errors = []
-                        for state, (entries, error, source) in zip((self.first, self.second), results):
+                            info, error = await svs.fetch(self.first, scores=True)
                             if error:
-                                errors.append(error)
-                                continue
-                            entries = (entries or [])[:20]
-                            numeric = [row["score"] for row in entries
-                                       if isinstance(row.get("score"), (int, float))
-                                       and not isinstance(row["score"], bool)]
-                            lines.append(f"**State {state}** · {len(entries)} entries")
-                            if source:
-                                lines.append(f"Source: {source}")
-                            if numeric:
-                                lines.append(f"Highest recorded score: {max(numeric):,.0f}")
-                            if len(numeric) == 20 and len(entries) == 20:
-                                lines.append(f"Sum of top 20 recorded scores: {sum(numeric):,.0f}")
+                                lines = [error]
+                            elif str(info.get("state")) != str(self.first) or str(info.get("opponent")) != str(self.second):
+                                lines = ["Scoreboard does not match the selected states."]
                             else:
-                                lines.append("Full top-20 numeric comparison unavailable")
-                        if errors:
-                            lines.append("**Ranking unavailable:** " + (
-                                errors[0] if len(set(errors)) == 1 else "; ".join(dict.fromkeys(errors))
-                            ))
-                        else:
-                            self.cache[board] = lines
-                    except Exception:
-                        logger.exception("State comparison failed")
-                        lines = ["Unable to fetch rankings. Check Bot Health logs and try again."]
+                                self.rows = cards.svs_rows(info)
+                                self.footer = f"Season {info.get('season') or '—'} · API refresh approximately every five minutes"
+                if self.rows:
+                    a,b,ties,missing = cards.comparison_summary(self.rows if mode != "SvS Scores" else self.rows[:1])
+                    if mode != "SvS Scores":
+                        lines = [f"Comparable leads: {self.first} {a} · {self.second} {b} · Ties {ties} · Unavailable {missing}"]
+                    else:
+                        x,y = self.rows[0][3:]
+                        lines = [f"Preparation total: {cards.fmt(x)} vs {cards.fmt(y)}"]
+                        if cards.number(x) and cards.number(y):
+                            lines.append(f"Difference: {abs(x-y):,}")
+                    if mode == "Rankings":
+                        x,y = cards.rank_totals(self.rows)
+                        lines.append(f"Top 20 total: {cards.fmt(x)} vs {cards.fmt(y)}")
+            except Exception:
+                logger.exception("State comparison failed")
+                lines = ["Unable to retrieve comparison. Try again."]
+            self.last_embed = self.build_embed(lines)
             for option in self.category_selector.options:
-                option.default = option.value == board
-            await interaction.edit_original_response(embed=self.build_embed(lines), view=self)
+                option.default = self.mode == "Rankings" and option.value == self.board
+            await self._paint(interaction)
 
-    @discord.ui.button(label="Change States", emoji="✏️",
-                       style=discord.ButtonStyle.secondary, row=1)
+    async def _paint(self, interaction):
+        from . import state_comparison_cards as cards
+        from .wos_leaderboards import scout_label
+        import io
+        embed = self.last_embed.copy()
+        ranking = self.mode == "Rankings"
+        self.previous.disabled = not ranking or self.page == 0
+        self.next.disabled = not ranking or self.page >= 1 or not self.rows
+        self.share.disabled = self.export.disabled = not bool(self.rows)
+        kwargs = {}
+        if self.rows:
+            subset = self.rows[self.page*10:(self.page+1)*10] if ranking else self.rows
+            title = scout_label(self.board) if ranking else self.mode
+            if ranking:
+                embed.description += f"\nRanks {self.page*10+1}–{self.page*10+10} of 20"
+            try:
+                self.png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, subset,
+                                                   "Whiteout Stats · API snapshot", full_scores=self.mode == "SvS Scores")
+                embed.set_image(url="attachment://state-intelligence.png")
+                kwargs["attachments"] = [discord.File(io.BytesIO(self.png), filename="state-intelligence.png")]
+            except Exception:
+                logger.exception("Comparison image failed")
+                self.png = None
+                embed.description += "\n" + "\n".join(f"{label}: {cards.fmt(x)} vs {cards.fmt(y)}" for label,_,_,x,y in subset)
+                kwargs["attachments"] = []
+        else:
+            kwargs["attachments"] = []
+        await interaction.edit_original_response(embed=embed, view=self, **kwargs)
+
+    async def select_category(self, interaction):
+        await self._change(interaction, "Rankings", self.category_selector.values[0])
+
+    @discord.ui.button(label="Overview", style=discord.ButtonStyle.secondary, row=1)
+    async def overview(self, interaction, button):
+        await self.open_overview(interaction)
+
+    @discord.ui.button(label="More Stats", style=discord.ButtonStyle.secondary, row=1)
+    async def more_stats(self, interaction, button):
+        await self._change(interaction, "More Stats")
+
+    @discord.ui.button(label="SvS Scores", style=discord.ButtonStyle.secondary, row=1)
+    async def svs_scores(self, interaction, button):
+        await self._change(interaction, "SvS Scores")
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.secondary, row=2)
+    async def previous(self, interaction, button):
+        async with self.lock:
+            await interaction.response.defer()
+            self.page = max(0,self.page-1)
+            await self._paint(interaction)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.secondary, row=2)
+    async def next(self, interaction, button):
+        async with self.lock:
+            await interaction.response.defer()
+            self.page = min(1,self.page+1)
+            await self._paint(interaction)
+
+    async def _deliver(self, interaction, private):
+        from . import state_comparison_cards as cards
+        from .wos_leaderboards import scout_label
+        if not self.rows:
+            await interaction.response.send_message("No comparison loaded.", ephemeral=True)
+            return
+        # Share/export the complete result, not just the currently visible page.
+        title = scout_label(self.board) if self.mode == "Rankings" else self.mode
+        png = cards.card_png(title, self.first, self.second, self.rows, "Whiteout Stats · API snapshot",
+                             full_scores=self.mode == "SvS Scores")
+        await cards.deliver(interaction, self.last_embed, png, private=private)
+
+    @discord.ui.button(label="Share", style=discord.ButtonStyle.primary, row=3)
+    async def share(self, interaction, button):
+        await self._deliver(interaction, False)
+
+    @discord.ui.button(label="Export Image", style=discord.ButtonStyle.secondary, row=3)
+    async def export(self, interaction, button):
+        await self._deliver(interaction, True)
+
+    @discord.ui.button(label="Change States", style=discord.ButtonStyle.secondary, row=4)
     async def change_states(self, interaction, button):
-        await interaction.response.send_modal(
-            StateCompareModal(self.cog, self.first, self.second),
-        )
+        await interaction.response.send_modal(StateCompareModal(self.cog, self.first, self.second))
 
-    @discord.ui.button(label="Back to Intelligence", emoji="↩️",
-                       style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="Back to Intelligence", style=discord.ButtonStyle.secondary, row=4)
     async def back(self, interaction, button):
         await open_section(self.cog, interaction, "intel")
 
-    @discord.ui.button(label="Main Menu", emoji="🏠",
-                       style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="Main Menu", style=discord.ButtonStyle.secondary, row=4)
     async def home(self, interaction, button):
         await self.cog.show_main_menu(interaction)
 

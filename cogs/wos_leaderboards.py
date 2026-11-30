@@ -387,6 +387,12 @@ class StateScoutView(discord.ui.View):
         nxt.callback = self.next_category
         self.add_item(prev)
         self.add_item(nxt)
+        share = discord.ui.Button(label="Share", style=discord.ButtonStyle.primary, row=1)
+        share.callback = self.share_current
+        self.add_item(share)
+        export = discord.ui.Button(label="Export Image", style=discord.ButtonStyle.secondary, row=3)
+        export.callback = self.export_current
+        self.add_item(export)
         self.prev_button = prev
         self.next_button = nxt
         back = discord.ui.Button(label="Back to Intelligence", emoji="↩️",
@@ -398,6 +404,26 @@ class StateScoutView(discord.ui.View):
         self.add_item(back)
         self.add_item(home)
         self.paint_controls()
+
+    async def _share(self, interaction, private):
+        from .state_comparison_cards import deliver, card_png
+        entries = self.cache.get(self.board)
+        if entries is None:
+            await interaction.response.send_message("No ranking loaded.", ephemeral=True)
+            return
+        embed = scout_embed(self.state_id, self.board, entries)
+        png = None
+        if private:
+            rows = [(f"Rank {r['rank']}", r["name"], "", r["score"], None) for r in entries]
+            png = await asyncio.to_thread(card_png, scout_label(self.board), self.state_id, "Ranking", rows,
+                                          "Whiteout Stats snapshot")
+        await deliver(interaction, embed, png, private=private)
+
+    async def share_current(self, interaction):
+        await self._share(interaction, False)
+
+    async def export_current(self, interaction):
+        await self._share(interaction, True)
 
     async def back_to_intelligence(self, interaction):
         from .command_center import open_section
@@ -473,6 +499,7 @@ class WosStateScout(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self._state_cache = {}
+        self._aggregate_cache = {}
 
     def board_client(self):
         return self.bot.get_cog("WosLeaderboards")
@@ -499,12 +526,30 @@ class WosStateScout(commands.Cog):
                 payload = await response.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return {}, "Whiteout Stats did not return usable state data."
+        state = payload.get("state") if isinstance(payload, dict) else None
+        if isinstance(state, dict):
+            self._aggregate_cache[state_id] = (time.monotonic(), state)
+            if len(self._aggregate_cache) > 30:
+                self._aggregate_cache = {k: v for k, v in self._aggregate_cache.items()
+                                         if time.monotonic()-v[0] < SCOUT_CACHE_SECONDS}
         boards = parse_state_boards(payload)
         for slug, entries in boards.items():
             await asyncio.to_thread(save_ranking_snapshot, state_id, slug, entries)
         if not boards:
             logger.info("State Scout: combined state %s: %s", state_id, leaderboard_shape(payload))
         return boards, None
+
+    async def state_snapshot(self, state_id):
+        cached = self._aggregate_cache.get(state_id)
+        boards = self._state_cache.get(state_id)
+        if cached and boards and time.monotonic()-cached[0] < SCOUT_CACHE_SECONDS and time.monotonic()-boards[0] < SCOUT_CACHE_SECONDS:
+            return cached[1], dict(boards[1]), None
+        entries, error = await self.fetch_combined(state_id)
+        if error:
+            return {}, {}, error
+        self._state_cache[state_id] = (time.monotonic(), dict(entries))
+        cached = self._aggregate_cache.get(state_id)
+        return (cached[1] if cached else {}), entries, None
 
     @app_commands.command(name="scout", description="Scout a state: top 20 across 23 leaderboards")
     @app_commands.allowed_installs(guilds=True, users=True)
