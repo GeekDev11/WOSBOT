@@ -98,8 +98,7 @@ class SvsShareView(discord.ui.View):
         if center is None:
             await interaction.response.send_message("Open /settings to return.", ephemeral=True)
             return
-        await interaction.response.edit_message(attachments=[], view=None)
-        await open_section(center, interaction, "intel")
+        await open_section(center, interaction, "intel", clear_attachments=True)
 
     @discord.ui.button(label="Main Menu", style=discord.ButtonStyle.secondary, row=1)
     async def home(self, interaction, button):
@@ -107,8 +106,7 @@ class SvsShareView(discord.ui.View):
         if center is None:
             await interaction.response.send_message("Open /settings to return.", ephemeral=True)
             return
-        await interaction.response.edit_message(attachments=[], view=None)
-        await center.show_main_menu(interaction)
+        await center.show_main_menu(interaction, clear_attachments=True)
 
 
 def score_files(png):

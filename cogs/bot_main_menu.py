@@ -230,12 +230,12 @@ class MainMenu(commands.Cog):
     async def center(self, interaction: discord.Interaction):
         await self.open_entry(interaction)
 
-    async def show_main_menu(self, interaction: discord.Interaction):
+    async def show_main_menu(self, interaction: discord.Interaction, *, clear_attachments=False):
         """Display the main settings menu - entry point for all navigation."""
         try:
             embed = self.build_main_menu_embed()
             view = MainMenuView(self)
-            await safe_edit_message(interaction, embed=embed, view=view, content=None)
+            await safe_edit_message(interaction, embed=embed, view=view, content=None, clear_attachments=clear_attachments)
 
         except Exception as e:
             await report_failed_click(interaction, "show_main_menu", e, MENU_OPEN_FAILED)

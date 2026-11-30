@@ -246,7 +246,7 @@ def test_legacy_views_do_not_mix_back_and_home():
     # Command Center navigation deliberately offers both, as users requested:
     # Back preserves the current center; Main Menu exits to the five-center home.
     new_navigation_files = {
-        "command_center.py", "wos_leaderboards.py", "bot_main_menu.py",
+        "command_center.py", "wos_leaderboards.py", "bot_main_menu.py", "wos_svs.py",
         "attendance.py", "bear_track.py", "minister_menu.py",
         "gift_views.py", "gift_redemption_results.py",
         "notification_system.py", "notification_schedule.py",

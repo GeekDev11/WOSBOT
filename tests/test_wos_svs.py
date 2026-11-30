@@ -55,3 +55,23 @@ def test_dedicated_scout_image():
     im = Image.open(io.BytesIO(scout_png("Chief Power",1493,[{"rank":1,"name":"سعد","score":123456}])))
     assert im.width == 1000
     assert im.height < 400
+
+
+@pytest.mark.asyncio
+async def test_svs_back_and_home_clear_graphic_in_single_navigation(monkeypatch):
+    from types import SimpleNamespace
+    from cogs import command_center
+    from cogs.wos_svs import SvsShareView
+    import discord
+    calls = []
+    async def open_section(cog, interaction, section, **kwargs):
+        calls.append((section, kwargs))
+    async def show_main_menu(interaction, **kwargs):
+        calls.append(("home", kwargs))
+    monkeypatch.setattr(command_center, "open_section", open_section)
+    center = SimpleNamespace(show_main_menu=show_main_menu)
+    interaction = SimpleNamespace(client=SimpleNamespace(get_cog=lambda name: center))
+    view = SvsShareView(1, object(), 1493, discord.Embed())
+    await view.back.callback(interaction)
+    await view.home.callback(interaction)
+    assert calls == [("intel", {"clear_attachments": True}), ("home", {"clear_attachments": True})]

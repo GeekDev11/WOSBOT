@@ -440,8 +440,8 @@ class StateComparisonCategoryView(discord.ui.View):
             return
         # Share/export the complete result, not just the currently visible page.
         title = scout_label(self.board) if self.mode == "Rankings" else self.mode
-        png = cards.card_png(title, self.first, self.second, self.rows, "Whiteout Stats · API snapshot",
-                             full_scores=self.mode == "SvS Scores")
+        png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, self.rows, "Whiteout Stats · API snapshot",
+                                      full_scores=self.mode == "SvS Scores")
         await cards.deliver(interaction, self.last_embed, png, private=private)
 
     @discord.ui.button(label="Share", style=discord.ButtonStyle.primary, row=3)
@@ -458,11 +458,11 @@ class StateComparisonCategoryView(discord.ui.View):
 
     @discord.ui.button(label="Back to Intelligence", style=discord.ButtonStyle.secondary, row=4)
     async def back(self, interaction, button):
-        await open_section(self.cog, interaction, "intel")
+        await open_section(self.cog, interaction, "intel", clear_attachments=True)
 
     @discord.ui.button(label="Main Menu", style=discord.ButtonStyle.secondary, row=4)
     async def home(self, interaction, button):
-        await self.cog.show_main_menu(interaction)
+        await self.cog.show_main_menu(interaction, clear_attachments=True)
 
 
 class AllianceIntelModal(discord.ui.Modal):
@@ -517,7 +517,7 @@ class MainMenuView(discord.ui.View):
         return is_admin
 
 
-async def open_section(cog, interaction, section):
+async def open_section(cog, interaction, section, *, clear_attachments=False):
     if section not in SECTIONS:
         await missing(interaction, "Navigation")
         return
@@ -527,7 +527,7 @@ async def open_section(cog, interaction, section):
         description="Select a tool.",
                           color=theme.emColor1)
     await safe_edit_message(interaction, embed=embed,
-                            view=CenterSectionView(cog, interaction.user.id, section), content=None)
+                            view=CenterSectionView(cog, interaction.user.id, section), content=None, clear_attachments=clear_attachments)
 
 
 class CenterSectionView(discord.ui.View):

@@ -135,7 +135,9 @@ def card_png(title, first, second, rows, footer="", *, full_scores=False):
         d.rounded_rectangle((30, top, 970, top+136), 16, fill=PANEL)
         _draw_text(d, (500, top+12), label, _font(30, True), WHITE, "mt", 900)
         if full_scores and not number(x) and not number(y):
-            _draw_text(d, (500, top+77), "Scores unavailable", small, MUTED, "mm")
+            status = label.rsplit(" · ", 1)[-1].casefold()
+            message = "Not started" if status.replace("_", " ") in {"available soon", "not started", "upcoming", "pending", "locked"} else "Scores unavailable"
+            _draw_text(d, (500, top+77), message, small, MUTED, "mm")
             continue
         if left or right:
             _draw_text(d, (50, top+48), left, _font(31, True, left), WHITE, limit=425)
