@@ -2601,6 +2601,10 @@ def _render_damage_chart(dates, values, *, title, ylabel="Damage", series=None, 
                 parts.append(note)
         parts.append(panel)
         if detail_rows:
+            heading = _plain_row(65)
+            for value, x, width in (("Date", 165, 195), ("Trap", 360, 155), ("Rank", 490, 95), ("Damage", 690, 245), ("Change", 900, 130)):
+                _text(heading, value, x, 32, width, size=26, bold=True)
+            parts.append(heading)
             for date, trap, rank, damage, change in detail_rows:
                 line = _plain_row(65)
                 for value, x, width in ((date, 165, 195), (trap, 360, 155), (rank, 490, 95), (damage, 690, 245), (change, 900, 130)):
@@ -6923,6 +6927,7 @@ class PlayerHistoryView(discord.ui.View):
             return embed, None
         # Same-trap delta within the listing.
         lines = []
+        detail_rows = []
         last_by_trap: dict = {}
         for dt, trap, dmg, rank, _ in self.records:
             rank_str = f"#{rank}" if rank is not None else "#?"
@@ -6931,6 +6936,7 @@ class PlayerHistoryView(discord.ui.View):
             if prev:
                 pct = (dmg - prev) / prev * 100.0 if prev else 0
                 delta = f"  {_format_delta_pct(pct)}"
+            detail_rows.append((dt, f"Trap {trap}", rank_str, format_damage_for_embed(dmg), f"{pct:+.2f}%" if prev else "—"))
             last_by_trap[trap] = dmg
             lines.append(_ltr_line(
                 f"`{dt}` · Trap {trap} - {rank_str} — `{format_damage_for_embed(dmg)}`{delta}"))
@@ -6951,13 +6957,14 @@ class PlayerHistoryView(discord.ui.View):
                     series.append((f"Trap {t}", [p[0] for p in pts], [p[1] for p in pts]))
             file = _render_damage_chart(
                 None, None, series=series,
-                title=f"{self.nickname} Damage Over Time", ylabel="Damage")
+                title=f"{self.nickname} Damage Over Time", ylabel="Damage", summary=embed, detail_rows=detail_rows[-25:])
         else:
             dates = [datetime.strptime(r[0], "%Y-%m-%d") for r in self.records]
             file = _render_damage_chart(
-                dates, values, title=f"{self.nickname} Damage Over Time", ylabel="Damage")
+                dates, values, title=f"{self.nickname} Damage Over Time", ylabel="Damage", summary=embed, detail_rows=detail_rows[-25:])
         if file is not None:
-            embed.set_image(url="attachment://plot.png")
+            from .watercolor_cards import image_only
+            embed = image_only(embed, "plot.png")
         return embed, file
 
     def _make_trap_cb(self, trap):
