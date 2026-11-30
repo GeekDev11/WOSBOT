@@ -5473,8 +5473,7 @@ class BearDamageView(discord.ui.View):
             alliance_id=self.alliance_id, alliance_name=alliance_name,
             hunting_trap=self.hunting_trap, from_date=from_str, to_date=to_str,
             chart_view=self)
-        await interaction.response.edit_message(
-            embed=view.build_embed(), view=view, attachments=[])
+        await view.render_report(interaction)
 
     def _make_trap_cb(self, trap: int):
         async def _cb(interaction: discord.Interaction):
@@ -6661,6 +6660,34 @@ class BearLeaderboardView(discord.ui.View):
         embed.set_footer(text=foot)
         return embed
 
+    def report_png(self):
+        from .watercolor_cards import report_table_png
+        start = self.page * self.PAGE_SIZE
+        rows = [(rank, entry["nickname"], format_damage_for_embed(entry["total"]),
+                 entry["hunts"], format_damage_for_embed(entry["avg"]))
+                for rank, entry in enumerate(self.entries[start:start+self.PAGE_SIZE], start+1)]
+        trap = "All Traps" if self.hunting_trap == "both" else f"Trap {self.hunting_trap}"
+        return report_table_png("Bear Trap Rankings", f"{self.alliance_name} · {trap}",
+            (("Rank", 90, 60, "mm"), ("Player", 135, 250, "lm"),
+             ("Total Damage", 610, 210, "rm"), ("Hunts", 710, 100, "mm"),
+             ("Average", 950, 175, "rm")), rows,
+            f"{self.SORT_LABELS[self.sort_mode]} · Page {self.page+1}/{self._total_pages()}")
+
+    async def render_report(self, interaction):
+        import io
+        embed = self.build_embed()
+        try:
+            png = await asyncio.to_thread(self.report_png)
+        except Exception:
+            await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
+            return
+        embed.set_image(url="attachment://bear-rankings.png")
+        file = discord.File(io.BytesIO(png), filename="bear-rankings.png")
+        if interaction.response.is_done():
+            await interaction.edit_original_response(embed=embed, view=self, attachments=[file])
+        else:
+            await interaction.response.edit_message(embed=embed, view=self, attachments=[file])
+
     def _build_components(self):
         self.clear_items()
         if self.entries:
@@ -6716,7 +6743,7 @@ class BearLeaderboardView(discord.ui.View):
             self.page = 0
             self._apply_sort()
             self._build_components()
-            await interaction.response.edit_message(embed=self.build_embed(), view=self)
+            await self.render_report(interaction)
         return _cb
 
     async def _on_player_selected(self, interaction: discord.Interaction):
@@ -6734,14 +6761,14 @@ class BearLeaderboardView(discord.ui.View):
             return
         self.page = max(0, self.page - 1)
         self._build_components()
-        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+        await self.render_report(interaction)
 
     async def _on_next(self, interaction: discord.Interaction):
         if not await check_interaction_user(interaction, self.original_user_id):
             return
         self.page = min(self._total_pages() - 1, self.page + 1)
         self._build_components()
-        await interaction.response.edit_message(embed=self.build_embed(), view=self)
+        await self.render_report(interaction)
 
     async def _on_back(self, interaction: discord.Interaction):
         if not await check_interaction_user(interaction, self.original_user_id):
