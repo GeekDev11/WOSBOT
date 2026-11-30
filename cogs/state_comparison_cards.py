@@ -109,9 +109,9 @@ def _draw_text(draw, xy, text, font, fill, anchor="lt", limit=0):
     draw.text(xy, text, font=font, fill=fill, anchor=anchor)
 
 
-BLUE, RED = "#39a5f5", "#f06370"
-WHITE, MUTED = "#f1f6fb", "#a8bdcf"
-BG, PANEL = "#0c2235", "#142e45"
+BLUE, RED = "#456c98", "#b95750"
+WHITE, MUTED = "#503c35", "#776b66"
+BG, PANEL = "#c6d1e4", "#f8edda"
 
 
 def _png(im):
@@ -121,29 +121,40 @@ def _png(im):
 
 
 def _background(w, h):
-    """Reusable winter header, drawn locally; no external assets or sample data."""
+    """Cozy winter paper palette, with original reusable illustrated scenery."""
+    import random
+    rng = random.Random(47)
     im = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(im)
     for y in range(min(h, 200)):
         f = y / 200
-        d.line((0, y, w, y), fill=(int(24-12*f), int(56-22*f), int(82-29*f)))
-    # Quiet, low-contrast mountain silhouettes frame the header.
-    d.polygon([(0, 90), (0, 40), (70, 8), (130, 75), (195, 36), (272, 120), (0, 120)], fill="#24445e")
-    d.polygon([(w, 110), (w, 42), (w-75, 12), (w-150, 78), (w-210, 37), (w-290, 120), (w, 120)], fill="#24445e")
-    d.polygon([(35, 44), (70, 8), (105, 47), (70, 32)], fill="#7395ae")
-    d.polygon([(w-110, 48), (w-75, 12), (w-40, 48), (w-75, 33)], fill="#7395ae")
+        d.line((0,y,w,y), fill=(int(239-41*f),int(211-2*f),int(199+29*f)))
+    d.ellipse((w-200,12,w-136,76),fill="#ffe5b9")
+    d.polygon([(0,125),(90,35),(185,106),(280,48),(390,135),(0,160)],fill="#879fbe")
+    d.polygon([(w,150),(w-80,46),(w-170,109),(w-245,66),(w-360,155)],fill="#9aacc8")
+    d.polygon([(58,67),(90,35),(126,72),(91,60)],fill="#f3eee6")
+    d.polygon([(w-110,81),(w-80,46),(w-49,83),(w-80,71)],fill="#f3eee6")
+    for x in (28,w-110):
+        d.rectangle((x,88,x+64,132),fill="#8b7775")
+        d.polygon([(x-10,88),(x+32,55),(x+74,88)],fill="#6d7d98")
+        d.line((x-10,88,x+32,55,x+74,88),fill="#f9f0e3",width=5)
+        d.rectangle((x+22,98,x+41,117),fill="#f9d391")
+    for _ in range(min(18000,w*h//90)):
+        x,y=rng.randrange(w),rng.randrange(h)
+        if y<150 or x<20 or x>w-20 or y>h-20:
+            d.point((x,y),fill=rng.choice(("#e1dce1","#f7f0e9","#b4c3dc")))
     return im
 
 
-def _panel(d, bounds, fill=PANEL, outline="#35536c", radius=16):
+def _panel(d, bounds, fill=PANEL, outline="#c5ac96", radius=16):
     d.rounded_rectangle(bounds, radius, fill=fill, outline=outline, width=2)
 
 
 def _pill(d, bounds, text, color, *, active=True, size=32):
     x0,y0,x1,y1 = bounds
-    fill = ("#163f65" if color == BLUE else "#592e3d") if active else "#20384b"
-    _panel(d, bounds, fill, color if active else "#40576c", 13)
-    _draw_text(d, ((x0+x1)//2,(y0+y1)//2), text, _font(size,True), WHITE if active else MUTED, "mm", x1-x0-18)
+    fill = ("#d4e2ef" if color == BLUE else "#f2cfc4") if active else "#f1e5d5"
+    _panel(d, bounds, fill, color if active else "#d4bfa8", 15)
+    _draw_text(d, ((x0+x1)//2,(y0+y1)//2), text, _font(size,True), color if active else WHITE, "mm", x1-x0-18)
 
 
 def _bar(im, bounds, x, y):
@@ -153,17 +164,17 @@ def _bar(im, bounds, x, y):
     split = round((x1-x0)*x/(x+y))
     mask = Image.new("L",(x1-x0,y1-y0))
     ImageDraw.Draw(mask).rounded_rectangle((0,0,mask.width-1,mask.height-1), radius=mask.height//2, fill=255)
-    stripe = Image.new("RGB",mask.size,RED)
+    stripe = Image.new("RGB",mask.size,"#db9185")
     if split:
-        ImageDraw.Draw(stripe).rectangle((0,0,split-1,mask.height),fill=BLUE)
+        ImageDraw.Draw(stripe).rectangle((0,0,split-1,mask.height),fill="#86a6c9")
     # Draw rounded ends with clipped color segments.
     im.paste(stripe,(x0,y0),mask)
 
 
 def _icon(d, x, y, label):
     """Small consistent monochrome UI symbols, not embedded game artwork."""
-    _panel(d,(x-25,y-25,x+25,y+25),"#203d55","#41617a",10)
-    ink="#c5dcec"
+    _panel(d,(x-25,y-25,x+25,y+25),"#f1dfc7","#c6a98d",10)
+    ink="#806657"
     low=label.lower()
     if "player" in low:
         d.ellipse((x-7,y-17,x+7,y-3),fill=ink)
@@ -188,7 +199,8 @@ def card_png(title, first, second, rows, footer="", *, full_scores=False):
     h=170+len(rows)*146+(55 if footer else 15)
     im=_background(w,h)
     d=ImageDraw.Draw(im)
-    _draw_text(d,(500,30),title,_font(44,True),WHITE,"mt",920)
+    _panel(d,(220,16,780,78),"#fbefd7","#a98a70",22)
+    _draw_text(d,(500,30),title,_font(40,True),WHITE,"mt",530)
     _pill(d,(30,90,480,150),f"State {first}",BLUE,size=36)
     _pill(d,(520,90,970,150),f"State {second}",RED,size=36)
     for i,(label,left,right,x,y) in enumerate(rows):
@@ -200,7 +212,7 @@ def card_png(title, first, second, rows, footer="", *, full_scores=False):
             status=label.rsplit(" · ",1)[-1].casefold().replace("_"," ")
             msg="Not started" if status in {"available soon","not started","upcoming","pending","locked"} else "Scores unavailable"
             _icon(d,65,top+78,label)
-            _panel(d,(340,top+56,660,top+108),"#20384b","#40576c",16)
+            _panel(d,(340,top+56,660,top+108),"#e9dfd2","#c5ac96",16)
             _draw_text(d,(500,top+82),msg,_font(25),MUTED,"mm",300)
             continue
         wa=number(x) and number(y) and x>y
@@ -230,7 +242,8 @@ def scout_png(title, state, entries, footer=""):
     h=150+len(entries)*72+(55 if footer else 15)
     im=_background(1000,h)
     d=ImageDraw.Draw(im)
-    _draw_text(d,(500,24),f"State {state} · Top {len(entries)}",_font(44,True),WHITE,"mt",920)
+    _panel(d,(120,12,880,76),"#fbefd7","#a98a70",22)
+    _draw_text(d,(500,24),f"State {state} · Top {len(entries)}",_font(40,True),WHITE,"mt",720)
     _pill(d,(250,82,750,137),title,BLUE,size=31)
     for i,row in enumerate(entries):
         y=145+i*72
