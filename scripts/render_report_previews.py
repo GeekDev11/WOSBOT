@@ -56,3 +56,5 @@ embed, file = bear_data_embed(alliance_id=1, alliance_name="Example alliance",
     total_damages=[12000000000+i*500000000 for i in range(8)])
 assert file is not None and not embed.fields and not embed.description
 save("bear-trap", file.fp.getvalue())
+
+# Release 2.3.1.1: regression suite and eight production-renderer previews reviewed.
