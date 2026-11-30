@@ -318,13 +318,20 @@ def report_table_png(title, subtitle, columns, rows, footer=''):
     for label, x, width, anchor in columns:
         _text(h, label, x, 27, width, size=26, bold=True, anchor=anchor)
     parts.append(h)
+    # Constrain each cell to its allocated horizontal region, so long names cannot overlap adjacent values.
+    fitted = []
+    for index, (label, x, width, anchor) in enumerate(columns):
+        # Respect explicit column boundaries; anchor positions are not column centers.
+        bounds = [max(52, x-width if anchor == 'rm' else x-width/2 if anchor == 'mm' else x),
+                  min(972, x+width if anchor == 'lm' else x+width/2 if anchor == 'mm' else x)]
+        fitted.append((label, x, max(20, int(bounds[1]-bounds[0])), anchor))
     for values in rows:
         h = _plain_row(67)
-        for value, (label, x, width, anchor) in zip(values, columns):
+        for value, (label, x, width, anchor) in zip(values, fitted):
             value = str(value)
             color = BLUE if value.startswith('T11') else '#72518b' if value.startswith('T12') else MUTED if value == 'Unknown' else INK
             if str(label).casefold() == 'change':
-                color = '#39764c' if value.startswith('+') else RED if value.startswith('-') else MUTED
+                color = '#39764c' if value.startswith('+') or value == 'Upgraded' else RED if value.startswith('-') or value == 'Decreased' else MUTED
             _text(h, value, x, 33, width, size=30, color=color, anchor=anchor)
         parts.append(h)
     if not rows:
