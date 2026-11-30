@@ -683,7 +683,7 @@ class Preview(QualityView):
 
 class TroopReportChannelPicker(discord.ui.View):
     def __init__(self, preview, all_pages=False):
-        super().__init__(timeout=120)
+        super().__init__(timeout=menu_timeout())
         self.preview = preview
         self.all_pages = all_pages
         self.page = preview.page
