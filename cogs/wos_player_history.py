@@ -90,6 +90,50 @@ def delta_text(rows):
     return "\n".join(lines) or "No comparable statistics in these snapshots."
 
 
+def history_report_rows(rows):
+    """Use the same newest/oldest comparison as the existing text result."""
+    if not rows:
+        return []
+    recent, old = rows[0], rows[-1]
+    def fmt(value):
+        return f"{value:,}" if type(value) is int else "Not reported"
+    result = []
+    for label, col in (("Power", 1), ("Kills", 2), ("Furnace", 3)):
+        a, b = recent[col], old[col]
+        change = f"{a-b:+,}" if len(rows) >= 2 and type(a) is int and type(b) is int and a != b else (
+            "0" if len(rows) >= 2 and type(a) is int and type(b) is int else "—")
+        result.append((label, fmt(b) if len(rows) >= 2 else "—", fmt(a), change))
+    return result
+
+
+def history_report_png(chief_id, rows):
+    from .watercolor_cards import report_table_png
+    def date(row):
+        try:
+            return datetime.fromtimestamp(row[0], timezone.utc).strftime("%d %b %Y %H:%M")
+        except (ValueError, TypeError, OverflowError, OSError):
+            return "Unknown date"
+    footer = "No saved observations"
+    if len(rows) >= 2:
+        footer = f"{date(rows[-1])} → {date(rows[0])} UTC"
+    elif rows:
+        footer = f"{date(rows[0])} UTC · Need two snapshots for growth"
+    return report_table_png("Player History", f"Chief {chief_id} · {len(rows)} observations",
+        (("Statistic", 65, 200, "lm"), ("Earlier", 425, 180, "rm"),
+         ("Latest", 680, 200, "rm"), ("Change", 950, 230, "rm")),
+        history_report_rows(rows), footer)
+
+
+async def history_report_file(chief_id, rows, embed):
+    import io
+    try:
+        png = await asyncio.to_thread(history_report_png, chief_id, rows)
+    except Exception:
+        return None
+    embed.set_image(url="attachment://player-history.png")
+    return discord.File(io.BytesIO(png), filename="player-history.png")
+
+
 class WosPlayerHistory(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -112,7 +156,9 @@ class WosPlayerHistory(commands.Cog):
         embed = discord.Embed(title=f"Player history · {chief_id}", description=delta_text(rows))
         embed.add_field(name="Saved observations", value=str(len(rows)))
         embed.set_footer(text="Historical changes reflect source snapshots, not actual login times")
-        await interaction.followup.send(embed=embed, ephemeral=True, view=intelligence_result_view(interaction))
+        file = await history_report_file(chief_id, rows, embed)
+        await interaction.followup.send(embed=embed, ephemeral=True, view=intelligence_result_view(interaction),
+                                        **({"file": file} if file else {}))
 
 
 async def setup(bot):
