@@ -262,7 +262,7 @@ class CheckRefreshView(discord.ui.View):
     async def history(self, interaction: discord.Interaction, button: discord.ui.Button):
         # /check's detail results are clean, private embeds. The standalone
         # /woshistory command retains its Intelligence navigation buttons.
-        from .wos_player_history import load_history, delta_text
+        from .wos_player_history import load_history, delta_text, history_report_file
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             rows = await asyncio.to_thread(load_history, self.chief_id)
@@ -277,7 +277,8 @@ class CheckRefreshView(discord.ui.View):
         )
         embed.add_field(name="Saved observations", value=str(len(rows)))
         embed.set_footer(text="Historical changes reflect source snapshots, not actual login times")
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        file = await history_report_file(self.chief_id, rows, embed)
+        await interaction.followup.send(embed=embed, ephemeral=True, **({"file": file} if file else {}))
 
     @discord.ui.button(label="Arena Heroes", style=discord.ButtonStyle.secondary, emoji="⚔️", row=0)
     async def heroes(self, interaction: discord.Interaction, button: discord.ui.Button):
