@@ -326,3 +326,13 @@ def report_table_png(title, subtitle, columns, rows, footer=''):
         parts.append(h)
     parts.append(_footer())
     return _combine(parts)
+
+
+def image_only(embed, filename):
+    """Use only after a complete report has rendered successfully.
+    Keep the original embed untouched for text fallback.
+    """
+    import discord
+    result = discord.Embed()
+    result.set_image(url=f"attachment://{filename}")
+    return result
