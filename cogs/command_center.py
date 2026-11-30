@@ -631,11 +631,11 @@ class AllianceWorkspaceView(discord.ui.View):
 
     @discord.ui.button(label="Back to Alliances", emoji="↩️", style=discord.ButtonStyle.secondary, row=4)
     async def back(self, interaction, button):
-        await open_section(self.cog, interaction, "alliance")
+        await open_section(self.cog, interaction, "alliance", clear_attachments=True)
 
     @discord.ui.button(label="Home", emoji="🏠", style=discord.ButtonStyle.secondary, row=4)
     async def home(self, interaction, button):
-        await self.cog.show_main_menu(interaction)
+        await self.cog.show_main_menu(interaction, clear_attachments=True)
 
 
 def alliance_summary(alliance_id):
@@ -657,6 +657,20 @@ def alliance_summary(alliance_id):
         except sqlite3.OperationalError:
             complete = None
     return int(row[0] or 0), int(row[1] or 0), int(row[2] or 0), complete
+
+
+def alliance_overview_png(name, count, power, unnamed, troop_complete):
+    """Visual summary of the same recorded alliance statistics; no new API data."""
+    from .watercolor_cards import report_table_png
+    rows = [
+        ("Registered members", f"{count:,}"),
+        ("Combined recorded power", f"{power:,}"),
+        ("Missing member names", f"{unnamed:,}"),
+        ("Troop quality coverage", f"{troop_complete}/{count}" if troop_complete is not None else "Not yet recorded"),
+    ]
+    return report_table_png("Alliance Overview", name,
+        (("Statistic", 65, 520, "lm"), ("Recorded value", 950, 330, "rm")),
+        rows, "Troop coverage counts members with all three troop tiers recorded")
 
 
 async def show_alliance_workspace(cog, interaction, alliance_id=None):
@@ -696,10 +710,21 @@ async def show_alliance_workspace(cog, interaction, alliance_id=None):
         ),
         color=theme.emColor1,
     )
-    await safe_edit_message(interaction, embed=embed,
-                            view=AllianceWorkspaceView(cog, interaction.user.id,
-                                                       alliances, alliance_id),
-                            content=None)
+    view = AllianceWorkspaceView(cog, interaction.user.id, alliances, alliance_id)
+    import io
+    try:
+        png = await asyncio.to_thread(alliance_overview_png, allowed[alliance_id],
+                                      count, power, unnamed, troop_complete)
+    except Exception:
+        await safe_edit_message(interaction, embed=embed, view=view,
+                                content=None, clear_attachments=True)
+        return
+    embed.set_image(url="attachment://alliance-overview.png")
+    file = discord.File(io.BytesIO(png), filename="alliance-overview.png")
+    if interaction.response.is_done():
+        await interaction.edit_original_response(embed=embed, view=view, content=None, attachments=[file])
+    else:
+        await interaction.response.edit_message(embed=embed, view=view, content=None, attachments=[file])
 
 
 async def show_alliance_settings_entry(cog, interaction):
