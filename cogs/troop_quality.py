@@ -595,7 +595,7 @@ class Preview(QualityView):
         embed.set_footer(text="T12 skill 0–3 · Unrecorded tiers show Unknown · Stored times use UTC")
         return embed
 
-    def image_bytes(self, rows, page, pages):
+    def image_bytes(self, rows, page, pages, total=None, extra=""):
         from .watercolor_cards import report_table_png
         columns = (("Player", 65, 335, "lm"),
                    ("Infantry", 485, 175, "mm"),
@@ -608,7 +608,7 @@ class Preview(QualityView):
         cells = [(name or str(fid), *(short_tier(*q.get(t, (None, None))) for t in TROOPS))
                  for fid, name, q in rows]
         return report_table_png("Troop Quality", self.name, columns, cells,
-                                f"Page {page + 1}/{pages} · T12 skill 0–3")
+                                f"Page {page + 1}/{pages} · {total if total is not None else len(rows)} matching members · T12 skill 0–3" + (f" · {extra}" if extra else ""))
 
     async def render(self, interaction, extra=""):
         if not interaction.response.is_done():
@@ -620,12 +620,12 @@ class Preview(QualityView):
         embed = self.make_embed(extra=extra)
         try:
             png = await asyncio.to_thread(self.image_bytes,
-                                          rows[self.page*10:(self.page+1)*10], self.page, pages)
+                                          rows[self.page*10:(self.page+1)*10], self.page, pages, len(rows), extra)
         except Exception:
             await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
             return
-        embed.description = (extra + "\n" if extra else "") + f"{len(rows)} matching members · Page {self.page + 1}/{pages}"
-        embed.set_image(url="attachment://troop-quality.png")
+        from .watercolor_cards import image_only
+        embed = image_only(embed, "troop-quality.png")
         await interaction.edit_original_response(embed=embed, view=self,
             content=None, attachments=[discord.File(io.BytesIO(png), filename="troop-quality.png")])
 
@@ -714,7 +714,7 @@ class TroopReportChannelPicker(discord.ui.View):
         try:
             indices = range(pages) if self.all_pages else (page,)
             for idx in indices:
-                png = await asyncio.to_thread(p.image_bytes, rows[idx*10:(idx+1)*10], idx, pages)
+                png = await asyncio.to_thread(p.image_bytes, rows[idx*10:(idx+1)*10], idx, pages, len(rows))
                 await target.send(file=discord.File(io.BytesIO(png), filename=f"troop-quality-{idx+1}.png"),
                                   allowed_mentions=discord.AllowedMentions.none())
         except Exception:
