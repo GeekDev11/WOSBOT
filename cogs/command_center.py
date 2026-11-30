@@ -357,12 +357,12 @@ class StateComparisonCategoryView(discord.ui.View):
                 if self.rows:
                     a,b,ties,missing = cards.comparison_summary(self.rows if mode != "SvS Scores" else self.rows[:1])
                     if mode != "SvS Scores":
-                        lines = [f"Comparable leads: {self.first} {a} · {self.second} {b} · Ties {ties} · Unavailable {missing}"]
+                        lines = [f"State {self.first}: {a} leads · State {self.second}: {b} leads" + (f" · {ties} tied" if ties else "") + (f" · {missing} unavailable" if missing else "")]
                     else:
                         x,y = self.rows[0][3:]
                         lines = [f"Preparation total: {cards.fmt(x)} vs {cards.fmt(y)}"]
                         if cards.number(x) and cards.number(y):
-                            lines.append(f"Difference: {abs(x-y):,}")
+                            lines.append(f"State {self.first if x>y else self.second} leads by {abs(x-y):,}" if x!=y else "Scores tied")
                     if mode == "Rankings":
                         x,y = cards.rank_totals(self.rows)
                         lines.append(f"Top 20 total: {cards.fmt(x)} vs {cards.fmt(y)}")

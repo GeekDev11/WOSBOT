@@ -72,13 +72,24 @@ def svs_rows(info):
     for i, roman in enumerate(("I", "II", "III", "IV", "V"), 1):
         day = days.get(str(i), {})
         status = str(day.get("status") or "Not reported")
-        rows.append((f"Day {roman} · {status}", "", "", day.get("state_score"), day.get("opponent_score")))
+        upcoming = status.casefold().replace("_", " ") in {"available soon", "not started", "upcoming", "pending", "locked", "not reported"}
+        rows.append((f"Day {roman} · {status}", "", "", None if upcoming else day.get("state_score"), None if upcoming else day.get("opponent_score")))
     return rows
 
 
-def _font(size):
-    path = Path(__file__).resolve().parents[1] / "fonts" / "unifont-16.0.04.otf"
-    return ImageFont.truetype(str(path), size)
+def _font(size, bold=False, text=""):
+    # DejaVu is bundled with matplotlib, an existing runtime dependency.
+    import matplotlib
+    root = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
+    name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    # CJK needs the existing broad-coverage fallback on minimal hosts.
+    if any(0x3400 <= ord(ch) <= 0x9fff or 0xac00 <= ord(ch) <= 0xd7af or 0x3040 <= ord(ch) <= 0x30ff for ch in str(text)):
+        candidates = [Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+                      Path(__file__).resolve().parents[1] / "fonts" / "unifont-16.0.04.otf"]
+        for path in candidates:
+            if path.exists():
+                return ImageFont.truetype(str(path), size)
+    return ImageFont.truetype(str(root / name), size)
 
 
 def _safe(text):
@@ -91,46 +102,81 @@ def _draw_text(draw, xy, text, font, fill, anchor="lt", limit=0):
         import arabic_reshaper
         from bidi.algorithm import get_display
         text = get_display(arabic_reshaper.reshape(text))
-    if limit:
-        while text and draw.textlength(text, font=font) > limit:
+    if limit and draw.textlength(text, font=font) > limit:
+        while text and draw.textlength(text + "…", font=font) > limit:
             text = text[:-1]
-        if text != _safe(text):
-            text += "…"
+        text += "…"
     draw.text(xy, text, font=font, fill=fill, anchor=anchor)
 
 
-def card_png(title, first, second, rows, footer="", *, full_scores=False):
-    width = 920
-    h = 170 + len(rows)*112 + 80
-    im = Image.new("RGB", (width, h), "#171b24")
-    d = ImageDraw.Draw(im)
-    big, medium, small = _font(36), _font(28), _font(23)
-    gold, blue, white, muted = "#e6ba51", "#76a0ff", "#f3f4f8", "#adb5c6"
-    _draw_text(d, (40, 30), title, big, white, limit=840)
-    d.rounded_rectangle((40, 82, 440, 145), 15, fill="#262c38")
-    d.rounded_rectangle((480, 82, 880, 145), 15, fill="#262c38")
-    _draw_text(d, (240, 114), str(first), big, gold, "mm", 370)
-    _draw_text(d, (680, 114), str(second), big, blue, "mm", 370)
-    for i, (label, left, right, x, y) in enumerate(rows):
-        top = 165 + 112*i
-        _draw_text(d, (460, top), label, small, muted, "mt", 840)
-        if left or right:
-            _draw_text(d, (40, top+28), left, small, white, limit=395)
-            _draw_text(d, (880, top+28), right, small, white, "rt", 395)
-        show = fmt if full_scores else compact
-        _draw_text(d, (40, top+56), show(x), medium, gold if number(x) and number(y) and x>y else white)
-        _draw_text(d, (880, top+56), show(y), medium, blue if number(x) and number(y) and y>x else white, "rt")
-        d.rounded_rectangle((40, top+91, 880, top+101), 5, fill="#343c4d")
-        if number(x) and number(y) and x+y:
-            split = round(840*x/(x+y))
-            if split:
-                d.rectangle((40, top+91, 40+split, top+101), fill=gold)
-            if split<840:
-                d.rectangle((40+split, top+91, 880, top+101), fill=blue)
-    _draw_text(d, (40, h-50), footer, small, muted, limit=840)
+BLUE, RED = "#478cf5", "#ed5364"
+WHITE, MUTED = "#f3f5fa", "#aab4c5"
+BG, PANEL = "#141923", "#202735"
+
+
+def _png(im):
     stream = io.BytesIO()
     im.save(stream, format="PNG")
     return stream.getvalue()
+
+
+def card_png(title, first, second, rows, footer="", *, full_scores=False):
+    w = 1000
+    h = 188 + len(rows)*146 + 90
+    im = Image.new("RGB", (w, h), BG)
+    d = ImageDraw.Draw(im)
+    big, medium, small = _font(44, True), _font(37, True), _font(29)
+    _draw_text(d, (40, 26), title, big, WHITE, limit=920)
+    for x, label, color in ((40, first, BLUE), (520, second, RED)):
+        d.rounded_rectangle((x, 85, x+440, 155), 18, fill=PANEL, outline=color, width=3)
+        _draw_text(d, (x+220, 120), f"State {label}", medium, color, "mm", 410)
+    for i, (label, left, right, x, y) in enumerate(rows):
+        top = 175 + 146*i
+        d.rounded_rectangle((30, top, 970, top+136), 16, fill=PANEL)
+        _draw_text(d, (500, top+12), label, _font(30, True), WHITE, "mt", 900)
+        if full_scores and not number(x) and not number(y):
+            _draw_text(d, (500, top+77), "Scores unavailable", small, MUTED, "mm")
+            continue
+        if left or right:
+            _draw_text(d, (50, top+48), left, _font(31, True, left), WHITE, limit=425)
+            _draw_text(d, (950, top+48), right, _font(31, True, right), WHITE, "rt", 425)
+        show = fmt if full_scores or label == "Active players" else compact
+        win_a, win_b = number(x) and number(y) and x>y, number(x) and number(y) and y>x
+        sy = top+82 if left or right else top+54
+        _draw_text(d, (50, sy), show(x), medium, BLUE if win_a else WHITE, limit=420)
+        _draw_text(d, (950, sy), show(y), medium, RED if win_b else WHITE, "rt", 420)
+        if not (left or right):
+            lead = f"State {first if win_a else second} leads +{compact(abs(x-y))}" if win_a or win_b else "Tied" if number(x) and number(y) else "Unavailable"
+            _draw_text(d, (500, top+96), lead, _font(23, True), BLUE if win_a else RED if win_b else MUTED, "mm", 880)
+        elif win_a or win_b:
+            _draw_text(d, (500, top+92), "LEAD", _font(20, True), BLUE if win_a else RED, "mm")
+            d.ellipse((475 if win_a else 513, top+104, 487 if win_a else 525, top+116), fill=BLUE if win_a else RED)
+        if number(x) and number(y) and x+y:
+            bar_y = top+122
+            split = round(900*x/(x+y))
+            d.rounded_rectangle((50,bar_y,950,bar_y+8), 4, fill=RED)
+            if split:
+                d.rectangle((50,bar_y,50+split,bar_y+8), fill=BLUE)
+    _draw_text(d, (40,h-43), footer, _font(25), MUTED, limit=920)
+    return _png(im)
+
+
+def scout_png(title, state, entries, footer="Whiteout Stats · API snapshot"):
+    entries = entries[:20]
+    h = 150 + len(entries)*72 + 60
+    im = Image.new("RGB", (1000,h), BG)
+    d = ImageDraw.Draw(im)
+    _draw_text(d,(40,26),f"State {state} · Top {len(entries)}",_font(44,True),WHITE,limit=920)
+    _draw_text(d,(40,88),title,_font(32,True),BLUE,limit=920)
+    for i,row in enumerate(entries):
+        y=145+i*72
+        d.rounded_rectangle((30,y,970,y+64),12,fill=PANEL)
+        name=str(row.get("name") or "Unknown")
+        _draw_text(d,(50,y+32),str(row.get("rank","—"))+".",_font(32,True),BLUE,"lm")
+        _draw_text(d,(125,y+32),name,_font(34,True,name),WHITE,"lm",510)
+        _draw_text(d,(950,y+32),fmt(row.get("score")),_font(32,True),WHITE,"rm",300)
+    _draw_text(d,(40,h-43),footer,_font(25),MUTED,limit=920)
+    return _png(im)
 
 
 async def deliver(interaction, embed, png=None, *, private=False):

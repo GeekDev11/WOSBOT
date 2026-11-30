@@ -406,7 +406,7 @@ class StateScoutView(discord.ui.View):
         self.paint_controls()
 
     async def _share(self, interaction, private):
-        from .state_comparison_cards import deliver, card_png
+        from .state_comparison_cards import deliver, scout_png
         entries = self.cache.get(self.board)
         if entries is None:
             await interaction.response.send_message("No ranking loaded.", ephemeral=True)
@@ -414,9 +414,7 @@ class StateScoutView(discord.ui.View):
         embed = scout_embed(self.state_id, self.board, entries)
         png = None
         if private:
-            rows = [(f"Rank {r['rank']}", r["name"], "", r["score"], None) for r in entries]
-            png = await asyncio.to_thread(card_png, scout_label(self.board), self.state_id, "Ranking", rows,
-                                          "Whiteout Stats snapshot")
+            png = await asyncio.to_thread(scout_png, scout_label(self.board), self.state_id, entries)
         await deliver(interaction, embed, png, private=private)
 
     async def share_current(self, interaction):
