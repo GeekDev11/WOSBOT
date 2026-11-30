@@ -94,7 +94,7 @@ class WosPlayerHistory(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="woshistory", description="Compare previously saved Whiteout Stats player snapshots")
+    @app_commands.command(name="woshistory", description="Compare previously saved player snapshots")
     @app_commands.describe(chief_id="In-game Chief ID", observations="Most recent observations to compare")
     async def woshistory(self, interaction: discord.Interaction, chief_id: str, observations: int = 30):
         return await self.show_woshistory(interaction, chief_id, observations)

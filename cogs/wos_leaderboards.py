@@ -174,7 +174,7 @@ class WosLeaderboards(commands.Cog):
     async def fetch_board(self, state_id, board, limit):
         profile, key = await asyncio.to_thread(sync.load_connection)
         if not key or not sync.api_available(profile):
-            return None, "Configure Whiteout Stats under Player Sync first."
+            return None, "Configure the API connection under Player Sync first."
         if not await sync._take_slot(profile):
             return None, "Configured daily API budget exhausted."
         cog = self.bot.get_cog("AllianceApiSync")
@@ -188,7 +188,7 @@ class WosLeaderboards(commands.Cog):
                 timeout=sync.REQUEST_TIMEOUT,
             ) as response:
                 if response.status != 200:
-                    return None, f"Whiteout Stats returned HTTP {response.status}."
+                    return None, f"Data provider returned HTTP {response.status}."
                 data = await response.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return None, "The API did not return usable JSON."
@@ -230,7 +230,7 @@ class WosLeaderboards(commands.Cog):
                     for slug, entries in boards.items():
                         await asyncio.to_thread(save_ranking_snapshot, state_id, slug, entries)
             if board in boards:
-                return boards[board][:20], None, "Whiteout Stats API snapshot"
+                return boards[board][:20], None, "API snapshot"
             if combined_error and "budget exhausted" in combined_error.lower():
                 if cached:
                     return cached[0][:20], None, ranking_snapshot_label(cached[1])
@@ -238,12 +238,12 @@ class WosLeaderboards(commands.Cog):
 
         entries, error = await self.fetch_board(int(state_id), board, 20)
         if not error:
-            return entries, None, "Whiteout Stats API snapshot"
+            return entries, None, "API snapshot"
         if cached:
             return cached[0][:20], None, ranking_snapshot_label(cached[1])
         return None, error, None
 
-    @app_commands.command(name="wosrankings", description="View Whiteout Stats state leaderboards")
+    @app_commands.command(name="wosrankings", description="View state leaderboards")
     @app_commands.describe(state_id="State number", board="Leaderboard category", limit="Maximum results, 1 to 100")
     @app_commands.autocomplete(board=BOARD_AUTOCOMPLETE)
     async def wosrankings(
@@ -506,7 +506,7 @@ class WosStateScout(commands.Cog):
         """Prefer one public state request for all boards; use shared API budget."""
         profile, key = await asyncio.to_thread(sync.load_connection)
         if not key or not sync.api_available(profile):
-            return {}, "Configure Whiteout Stats under Player Sync first."
+            return {}, "Configure the API connection under Player Sync first."
         if not await sync._take_slot(profile):
             return {}, "Configured API request budget exhausted."
         main_cog = self.bot.get_cog("AllianceApiSync")
@@ -520,10 +520,10 @@ class WosStateScout(commands.Cog):
                 timeout=sync.REQUEST_TIMEOUT,
             ) as response:
                 if response.status != 200:
-                    return {}, f"Whiteout Stats returned HTTP {response.status}."
+                    return {}, f"Data provider returned HTTP {response.status}."
                 payload = await response.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-            return {}, "Whiteout Stats did not return usable state data."
+            return {}, "Data provider did not return usable state data."
         state = payload.get("state") if isinstance(payload, dict) else None
         if isinstance(state, dict):
             self._aggregate_cache[state_id] = (time.monotonic(), state)
@@ -566,7 +566,7 @@ class WosStateScout(commands.Cog):
         client = self.board_client()
         if client is None:
             await interaction.followup.send(
-                "Whiteout Stats leaderboards are not loaded.", ephemeral=True,
+                "State leaderboards are not loaded.", ephemeral=True,
                 view=intelligence_result_view(interaction))
             return
         now = time.monotonic()

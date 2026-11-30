@@ -96,11 +96,11 @@ def short(value, fallback="—", limit=100):
 def describe_error(status):
     return {
         0: "The API connection timed out or failed.",
-        401: "Whiteout Stats rejected the configured API key.",
+        401: "Data provider rejected the configured API key.",
         403: "This API key cannot access the requested data.",
         404: "Player not found.",
         429: "The API rate limit was reached.",
-    }.get(status, f"Whiteout Stats returned HTTP {status}.")
+    }.get(status, f"Data provider returned HTTP {status}.")
 
 
 
@@ -177,7 +177,7 @@ def check_embed(payload, chief_id):
     if isinstance(avatar, str) and avatar.startswith(("https://", "http://")):
         embed.set_thumbnail(url=avatar)
     embed.set_footer(
-        text=f"Whiteout Stats · {freshness(payload)} · Activity may be stale or inaccurate"
+        text=f"{freshness(payload)} · Activity may be stale or inaccurate"
     )
     return embed
 

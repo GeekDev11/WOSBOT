@@ -317,7 +317,7 @@ class StateComparisonCategoryView(discord.ui.View):
                 elif mode == "Rankings":
                     client = self.cog.bot.get_cog("WosLeaderboards")
                     if client is None:
-                        lines = ["Whiteout Stats leaderboards are not loaded."]
+                        lines = ["State leaderboards are not loaded."]
                     elif board in self.cache:
                         self.rows, self.footer = self.cache[board]
                     else:
@@ -790,7 +790,7 @@ class CoordinatesLookupModal(discord.ui.Modal):
                 embed.add_field(name="X", value=str(data["x"]), inline=True)
                 embed.add_field(name="Y", value=str(data["y"]), inline=True)
             embed.add_field(name="State", value=str(data["state"]) if data.get("state") is not None else "Not reported")
-            embed.set_footer(text=f"Whiteout Stats · {freshness(payload)} · Snapshot, not live location")
+            embed.set_footer(text=f"{freshness(payload)} · Snapshot, not live location")
             await send_lookup_result(self.cog, interaction, embed=embed)
         except Exception:
             logger.exception("Command Center coordinates lookup failed")

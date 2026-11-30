@@ -122,7 +122,7 @@ class WosSvs(commands.Cog):
     async def fetch(self, state_id, scores=False):
         profile, key = await asyncio.to_thread(sync.load_connection)
         if not key or not sync.api_available(profile):
-            return None, "Configure Whiteout Stats under Player Sync first."
+            return None, "Configure the API connection under Player Sync first."
         if not await sync._take_slot(profile):
             return None, "Configured API request budget exhausted."
         cog = self.bot.get_cog("AllianceApiSync")
@@ -140,16 +140,16 @@ class WosSvs(commands.Cog):
                 if response.status == 404:
                     return None, "No published SvS matchup or scores are available for this state."
                 if response.status != 200:
-                    return None, f"Whiteout Stats returned HTTP {response.status}."
+                    return None, f"Data provider returned HTTP {response.status}."
                 payload = await response.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
-            return None, "Whiteout Stats did not return usable JSON."
+            return None, "Data provider did not return usable JSON."
         try:
             return parse_scores(payload) if scores else parse_matchup(payload), None
         except ValueError as exc:
             return None, str(exc)
 
-    @app_commands.command(name="wossvs", description="View an SvS matchup from Whiteout Stats (Frosty)")
+    @app_commands.command(name="wossvs", description="View an SvS matchup (Frosty)")
     @app_commands.describe(state_id="State number")
     async def wossvs(self, interaction: discord.Interaction, state_id: int):
         return await self.show_wossvs(interaction, state_id)
@@ -201,7 +201,7 @@ class WosSvs(commands.Cog):
         view = SvsShareView(interaction.user.id, self, state_id, embed, info, png)
         await interaction.followup.send(embed=embed, files=score_files(png), view=view, ephemeral=True)
 
-    @app_commands.command(name="wossvsscores", description="View preparation scores from Whiteout Stats (Frosty)")
+    @app_commands.command(name="wossvsscores", description="View preparation scores (Frosty)")
     @app_commands.describe(state_id="State number")
     async def wossvsscores(self, interaction: discord.Interaction, state_id: int):
         await self.show_wossvs(interaction, state_id)

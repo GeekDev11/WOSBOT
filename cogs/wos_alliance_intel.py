@@ -166,7 +166,7 @@ class WosAllianceIntel(commands.Cog):
     async def fetch_roster(self, state_id, tag):
         profile, key = await asyncio.to_thread(sync.load_connection)
         if not key or not sync.api_available(profile):
-            return None, "Configure Whiteout Stats under Player Sync first."
+            return None, "Configure the API connection under Player Sync first."
         if not await sync._take_slot(profile):
             return None, "Configured API request budget is exhausted."
         cog = self.bot.get_cog("AllianceApiSync")
@@ -179,7 +179,7 @@ class WosAllianceIntel(commands.Cog):
                 timeout=sync.REQUEST_TIMEOUT,
             ) as response:
                 if response.status != 200:
-                    return None, f"Whiteout Stats returned HTTP {response.status}."
+                    return None, f"Data provider returned HTTP {response.status}."
                 payload = await response.json(content_type=None)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return None, "The API did not return usable JSON."
@@ -191,7 +191,7 @@ class WosAllianceIntel(commands.Cog):
             return None, "API alliance identity does not match the requested state and tag."
         return (payload, alliance, roster), None
 
-    @app_commands.command(name="wosalliance", description="Inspect an alliance roster using Whiteout Stats")
+    @app_commands.command(name="wosalliance", description="Inspect an alliance roster")
     @app_commands.describe(state_id="State number", tag="Case-sensitive alliance tag")
     async def wosalliance(self, interaction: discord.Interaction, state_id: int, tag: str):
         return await self.show_wosalliance(interaction, state_id, tag)
@@ -228,7 +228,7 @@ class WosAllianceIntel(commands.Cog):
         await interaction.followup.send(embed=embed, ephemeral=True, view=intelligence_result_view(interaction))
 
     @app_commands.command(name="wosalliancechanges", description="See observed roster changes from saved API snapshots")
-    @app_commands.describe(state_id="State number", alliance_id="Internal alliance ID from Whiteout Stats")
+    @app_commands.describe(state_id="State number", alliance_id="Internal alliance ID")
     async def wosalliancechanges(self, interaction: discord.Interaction, state_id: int, alliance_id: int):
         await interaction.response.defer(ephemeral=True, thinking=True)
         if state_id <= 0 or alliance_id <= 0:
