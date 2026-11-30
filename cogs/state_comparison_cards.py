@@ -1,6 +1,8 @@
 """Shareable state intelligence cards, generated locally from already fetched data."""
 import io
 import math
+from functools import lru_cache
+import unicodedata
 from pathlib import Path
 
 import discord
@@ -77,19 +79,43 @@ def svs_rows(info):
     return rows
 
 
+@lru_cache(maxsize=256)
+def _load_font(path, size):
+    return ImageFont.truetype(str(path), size)
+
+
+@lru_cache(maxsize=32)
+def _font_coverage(path):
+    # Matplotlib already ships fontTools as a dependency.
+    from fontTools.ttLib import TTFont
+    with TTFont(str(path), fontNumber=0, lazy=True) as font:
+        return frozenset(font.getBestCmap() or {})
+
+
 def _font(size, bold=False, text=""):
-    # DejaVu is bundled with matplotlib, an existing runtime dependency.
     import matplotlib
     root = Path(matplotlib.get_data_path()) / "fonts" / "ttf"
-    name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
-    # CJK needs the existing broad-coverage fallback on minimal hosts.
-    if any(0x3400 <= ord(ch) <= 0x9fff or 0xac00 <= ord(ch) <= 0xd7af or 0x3040 <= ord(ch) <= 0x30ff for ch in str(text)):
-        candidates = [Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-                      Path(__file__).resolve().parents[1] / "fonts" / "unifont-16.0.04.otf"]
-        for path in candidates:
-            if path.exists():
-                return ImageFont.truetype(str(path), size)
-    return ImageFont.truetype(str(root / name), size)
+    primary = root / ("DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf")
+    candidates = [primary,
+        Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+        Path(__file__).resolve().parents[1] / "fonts" / "unifont-16.0.04.otf"]
+    needed = {ord(c) for c in str(text) if not c.isspace()
+              and unicodedata.category(c) not in ("Cf", "Cc")
+              and not (0xFE00 <= ord(c) <= 0xFE0F)}
+    best, count = primary, -1
+    for path in candidates:
+        if not path.exists():
+            continue
+        try:
+            coverage = _font_coverage(path)
+            score = len(needed & coverage)
+            if score > count:
+                best, count = path, score
+            if score == len(needed):
+                break
+        except Exception:
+            continue
+    return _load_font(best, size)
 
 
 def _safe(text):
