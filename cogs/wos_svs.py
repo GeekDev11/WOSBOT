@@ -181,8 +181,9 @@ class WosSvs(commands.Cog):
                 embed.description += "\n" + (f"State {state_id if x>y else opponent} leads by {abs(x-y):,}" if x!=y else "Scores tied")
             try:
                 png = await asyncio.to_thread(cards.card_png, "SvS preparation", state_id, opponent,
-                                               rows, f"Season {info.get('season') or '—'}", full_scores=True)
-                embed.set_image(url="attachment://state-intelligence.png")
+                                               rows, f"Season {info.get('season') or '—'} · {str(matchup.get('stage') or 'Unknown').title()}", full_scores=True)
+                from .watercolor_cards import image_only
+                embed = image_only(embed, "state-intelligence.png")
             except Exception:
                 png = None
                 for label, _, _, x, y in rows:
