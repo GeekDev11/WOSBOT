@@ -132,7 +132,7 @@ def check_embed(payload, chief_id):
     timestamp = activity_timestamp(player.get("last_active_at"))
     embed = discord.Embed(
         title=short(data["name"], f"Chief {chief_id}", 256),
-        description=f"👀 **Chief Stalker** · Chief ID: `{chief_id}`",
+        description=f"Chief ID: `{chief_id}`",
         color=discord.Color.green() if online is True else discord.Color.blurple(),
     )
     embed.add_field(name="Activity status", value=status, inline=True)
@@ -180,6 +180,40 @@ def check_embed(payload, chief_id):
         text=f"{freshness(payload)} · Activity may be stale or inaccurate"
     )
     return embed
+
+
+def profile_report_png(payload, chief_id):
+    """Use exactly the reported profile fields and the bundled report artwork."""
+    import re
+    from .watercolor_cards import report_table_png
+    embed = check_embed(payload, chief_id)
+    if embed is None:
+        raise ValueError("Player not reported")
+    def plain(value):
+        def timestamp(match):
+            try:
+                return datetime.fromtimestamp(int(match.group(1)), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+            except (ValueError, OverflowError, OSError):
+                return "Not reported"
+        return re.sub(r"<t:(\d+):[A-Za-z]>", timestamp, value).replace("🟢 ", "").replace("⚪ ", "")
+    rows = [("Chief ID", str(chief_id))]
+    rows.extend((field.name, plain(field.value)) for field in embed.fields
+                if field.name != "Recorded activity time (UTC)")
+    # Shield has two representations of the same timestamp; retain one in the image.
+    rows = [(label, value.split(" (")[0] if label == "Shield" else value) for label, value in rows]
+    return report_table_png("Player Profile", embed.title,
+        (("Statistic", 65, 355, "lm"), ("Reported value", 950, 515, "rm")),
+        rows, "Reported snapshot · Activity may be stale")
+
+
+async def profile_report_file(payload, chief_id, embed):
+    import io
+    try:
+        png = await asyncio.to_thread(profile_report_png, payload, chief_id)
+    except Exception:
+        return None
+    embed.set_image(url="attachment://player-profile.png")
+    return discord.File(io.BytesIO(png), filename="player-profile.png")
 
 
 class CheckRefreshView(discord.ui.View):
@@ -265,7 +299,9 @@ class CheckRefreshView(discord.ui.View):
             await interaction.followup.send("No player object was found in the API response.", ephemeral=True)
             return
         await self.cog.save_observation(self.chief_id, payload)
-        await interaction.edit_original_response(embed=embed, view=self)
+        file = await profile_report_file(payload, self.chief_id, embed)
+        await interaction.edit_original_response(embed=embed, view=self,
+                                                 attachments=[file] if file else [])
 
 
 class ChiefStalker(commands.Cog):
@@ -343,8 +379,10 @@ class ChiefStalker(commands.Cog):
                 "No player object was found in the API response.", ephemeral=private)
             return
         await self.save_observation(numeric_id, payload)
+        file = await profile_report_file(payload, numeric_id, embed)
         await interaction.followup.send(
             embed=embed, ephemeral=private,
+            **({"file": file} if file else {}),
             view=CheckRefreshView(self, numeric_id, interaction.user.id),
         )
 
