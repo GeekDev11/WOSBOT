@@ -405,6 +405,20 @@ class StateScoutView(discord.ui.View):
         self.add_item(home)
         self.paint_controls()
 
+    async def report(self, entries, error=None):
+        import io
+        from .state_comparison_cards import scout_png
+        from .watercolor_cards import image_only
+        embed = scout_embed(self.state_id, self.board, entries, error=error)
+        if error:
+            return embed, None
+        try:
+            png = await asyncio.to_thread(scout_png, scout_label(self.board), self.state_id, entries, "Recorded snapshot · Not live")
+        except Exception:
+            logger.exception("State Scout render failed")
+            return embed, None
+        return image_only(embed, "state-intelligence.png"), discord.File(io.BytesIO(png), filename="state-intelligence.png")
+
     async def _share(self, interaction, private):
         from .state_comparison_cards import deliver, scout_png
         entries = self.cache.get(self.board)
@@ -413,8 +427,10 @@ class StateScoutView(discord.ui.View):
             return
         embed = scout_embed(self.state_id, self.board, entries)
         png = None
-        if private:
-            png = await asyncio.to_thread(scout_png, scout_label(self.board), self.state_id, entries)
+        try:
+            png = await asyncio.to_thread(scout_png, scout_label(self.board), self.state_id, entries, "Recorded snapshot · Not live")
+        except Exception:
+            logger.exception("State Scout share rendering failed")
         await deliver(interaction, embed, png, private=private)
 
     async def share_current(self, interaction):
@@ -429,14 +445,14 @@ class StateScoutView(discord.ui.View):
         if center is None:
             await interaction.response.send_message("Open /settings to return to Intelligence.", ephemeral=True)
             return
-        await open_section(center, interaction, "intel")
+        await open_section(center, interaction, "intel", clear_attachments=True)
 
     async def return_home(self, interaction):
         center = interaction.client.get_cog("MainMenu")
         if center is None:
             await interaction.response.send_message("Open /settings to return to the main menu.", ephemeral=True)
             return
-        await center.show_main_menu(interaction)
+        await center.show_main_menu(interaction, clear_attachments=True)
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.requester_id:
@@ -476,10 +492,9 @@ class StateScoutView(discord.ui.View):
             self.board = board
             entries, error = await self.ensure_board(board)
             self.paint_controls()
-            await interaction.edit_original_response(
-                embed=scout_embed(self.state_id, board, entries, error=error),
-                view=self,
-            )
+            embed, file = await self.report(entries, error)
+            await interaction.edit_original_response(embed=embed, view=self,
+                                                     attachments=[file] if file else [])
 
     async def select_category(self, interaction):
         await self.change(interaction, self.category_selector.values[0])
@@ -585,10 +600,9 @@ class WosStateScout(commands.Cog):
                                      if now - v[0] < SCOUT_CACHE_SECONDS}
         view = StateScoutView(client, state, interaction.user.id, boards=boards)
         entries, error = await view.ensure_board(view.board)
-        await interaction.followup.send(
-            embed=scout_embed(state, view.board, entries, error=error),
-            view=view, ephemeral=True,
-        )
+        embed, file = await view.report(entries, error)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True,
+                                        **({"file": file} if file else {}))
 
 async def setup(bot):
     await bot.add_cog(WosLeaderboards(bot))
