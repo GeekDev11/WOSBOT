@@ -134,7 +134,8 @@ def main():
         if comparison["status"] != "ahead":
             raise ValueError("New release is not ahead of previous release")
         commits = comparison.get("commits", [])
-        notes.extend("- " + c["commit"]["message"].splitlines()[0][:160]
+        notes.extend("- " + re.sub(r"\[(?:publish-approved|release:[0-9.]+)\]", "",
+                                      c["commit"]["message"].splitlines()[0]).strip()[:160]
                      for c in commits[-25:])
     else:
         notes.append("- Initial 2.3.0.0 major release, including approved Modified changes.")
