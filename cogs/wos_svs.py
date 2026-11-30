@@ -179,7 +179,6 @@ class WosSvs(commands.Cog):
             x, y = info["score"], info["opponent_score"]
             if cards.number(x) and cards.number(y):
                 embed.description += "\n" + (f"State {state_id if x>y else opponent} leads by {abs(x-y):,}" if x!=y else "Scores tied")
-            embed.set_footer(text="Whiteout Stats · Cached scores, refresh interval 5 minutes")
             try:
                 png = await asyncio.to_thread(cards.card_png, "SvS preparation", state_id, opponent,
                                                rows, f"Season {info.get('season') or '—'}", full_scores=True)

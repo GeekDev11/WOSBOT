@@ -271,7 +271,7 @@ class StateComparisonCategoryView(discord.ui.View):
         embed = discord.Embed(title=heading + " · " + label,
                               description="\n".join(lines) if lines else "Select a comparison view.",
                               color=theme.emColor1)
-        embed.set_footer(text=self.footer or "Whiteout Stats · API snapshot")
+        embed.set_footer(text=self.footer) if self.footer else None
         return embed
 
     async def interaction_check(self, interaction):
@@ -305,7 +305,7 @@ class StateComparisonCategoryView(discord.ui.View):
             if board is not None:
                 self.board = board
             self.rows, self.png = [], None
-            self.footer = "Whiteout Stats · API snapshot, not live"
+            self.footer = ""
             lines = []
             try:
                 if mode in ("Overview", "More Stats"):
@@ -353,7 +353,7 @@ class StateComparisonCategoryView(discord.ui.View):
                                 lines = ["Scoreboard does not match the selected states."]
                             else:
                                 self.rows = cards.svs_rows(info)
-                                self.footer = f"Season {info.get('season') or '—'} · API refresh approximately every five minutes"
+                                self.footer = ""
                 if self.rows:
                     a,b,ties,missing = cards.comparison_summary(self.rows if mode != "SvS Scores" else self.rows[:1])
                     if mode != "SvS Scores":
