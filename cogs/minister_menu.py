@@ -15,6 +15,34 @@ from .alliance_member_edit import apply_member_edit, log_avatar_url
 logger = logging.getLogger('bot')
 
 
+def minister_report_files(activity, times, booked, reserved, total):
+    """Read-only schedule pages built with the project's original watercolor art."""
+    import io
+    from .watercolor_cards import report_table_png
+    rows = []
+    for time in times:
+        entries = booked.get(time, [])
+        if entries:
+            for name, alliance in entries:
+                rows.append((time, name, alliance, "Reserved"))
+        else:
+            rows.append((time, "—", "—", "Available"))
+    pages = max(1, (len(rows)+19)//20)
+    # Discord accepts at most ten attachments. Preserve the text fallback for
+    # invalid legacy schedules exceeding that limit.
+    if pages > 10:
+        raise ValueError("Too many schedule pages")
+    files = []
+    for idx in range(pages):
+        png = report_table_png("Minister Schedule", activity,
+            (("UTC", 105, 110, "mm"), ("Player", 190, 370, "lm"),
+             ("Alliance", 700, 220, "mm"), ("Status", 950, 140, "rm")),
+            rows[idx*20:(idx+1)*20],
+            f"Reserved {reserved}/{total} · Available {total-reserved} · Page {idx+1}/{pages}")
+        files.append(discord.File(io.BytesIO(png), filename=f"minister-schedule-{idx+1}.png"))
+    return files
+
+
 async def update_names_guide() -> str:
     try:
         auto = await asyncio.to_thread(syncs_names)
@@ -1189,17 +1217,9 @@ class MinisterMenu(commands.Cog):
         self.svs_cursor.execute("SELECT time, fid, alliance FROM appointments WHERE appointment_type=? ORDER BY time", (activity_name,))
         bookings = self.svs_cursor.fetchall()
         
-        if not bookings:
-            embed = discord.Embed(
-                title=f"{theme.listIcon} {activity_name} Schedule",
-                description="No appointments currently booked.",
-                color=theme.emColor1
-            )
-            await interaction.followup.send(embed=embed, ephemeral=True)
-            return
-        
         # Build booking list with user info
         booking_lines = []
+        booked = {}
         for time, fid, alliance_id in bookings:
             # Get user info
             self.users_cursor.execute("SELECT nickname FROM users WHERE fid=?", (fid,))
@@ -1212,16 +1232,30 @@ class MinisterMenu(commands.Cog):
             alliance_name = alliance_result[0] if alliance_result else "Unknown"
             
             booking_lines.append(f"`{time}` - [{alliance_name}] {nickname} ({fid})")
+            booked.setdefault(time, []).append((nickname or str(fid), alliance_name))
         
         # Create embed with all bookings
         embed = discord.Embed(
             title=f"{theme.listIcon} {activity_name} Schedule",
-            description="\n".join(booking_lines),
+            description="\n".join(booking_lines) or "No appointments currently booked.",
             color=theme.emColor1
         )
-        embed.set_footer(text=f"Total bookings: {len(bookings)}/48")
-        
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        from .minister_self_service import configured_slots
+        times = configured_slots(self.svs_cursor.connection)
+        all_times = sorted(set(times) | set(booked))
+        reserved = sum(time in booked for time in times)
+        embed.set_footer(text=f"Reserved: {reserved}/{len(times)} · Available: {len(times)-reserved} · UTC")
+        try:
+            files = await asyncio.to_thread(minister_report_files, activity_name, all_times, booked,
+                                            reserved, len(times))
+        except Exception:
+            logger.exception("Could not render minister schedule")
+            files = []
+        if files:
+            embed.set_image(url="attachment://minister-schedule-1.png")
+            await interaction.followup.send(embed=embed, files=files, ephemeral=True)
+        else:
+            await interaction.followup.send(embed=embed, ephemeral=True)
     
     async def show_filtered_user_select_with_message(self, interaction: discord.Interaction, activity_name: str, message: str, is_error: bool = False):
         """Show the filtered user selection view with a status message"""
