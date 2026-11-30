@@ -16,3 +16,13 @@ def test_only_successful_matching_push_qualifies():
     assert not eligible_run([run], "a" * 40)
     assert not eligible_run([{**run, "conclusion": "failure"}], sha)
     assert not eligible_run([{**run, "event": "pull_request"}], sha)
+
+
+def test_requested_next_series():
+    import pytest
+    previous = {"tag_name": "v2.3.0.14"}
+    assert next_version(previous, (2, 3, 1, 0)) == (2, 3, 1, 0)
+    assert next_version({"tag_name": "v2.3.1.0"}) == (2, 3, 1, 1)
+    for invalid in ((2, 3, 0, 14), (2, 3, 1, 1), (2, 3, 2, 0), (2, 4, 0, 0)):
+        with pytest.raises(ValueError):
+            next_version(previous, invalid)
