@@ -391,7 +391,7 @@ class StateComparisonCategoryView(discord.ui.View):
                 embed.description += f"\nRanks {self.page*10+1}–{self.page*10+10} of 20"
             try:
                 self.png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, subset,
-                                                   "Whiteout Stats · API snapshot", full_scores=self.mode == "SvS Scores")
+                                                   full_scores=self.mode == "SvS Scores")
                 embed.set_image(url="attachment://state-intelligence.png")
                 kwargs["attachments"] = [discord.File(io.BytesIO(self.png), filename="state-intelligence.png")]
             except Exception:
@@ -440,7 +440,7 @@ class StateComparisonCategoryView(discord.ui.View):
             return
         # Share/export the complete result, not just the currently visible page.
         title = scout_label(self.board) if self.mode == "Rankings" else self.mode
-        png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, self.rows, "Whiteout Stats · API snapshot",
+        png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, self.rows, 
                                       full_scores=self.mode == "SvS Scores")
         await cards.deliver(interaction, self.last_embed, png, private=private)
 

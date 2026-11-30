@@ -182,7 +182,7 @@ class WosSvs(commands.Cog):
             embed.set_footer(text="Whiteout Stats · Cached scores, refresh interval 5 minutes")
             try:
                 png = await asyncio.to_thread(cards.card_png, "SvS preparation", state_id, opponent,
-                                               rows, f"Season {info.get('season') or '—'} · Whiteout Stats", full_scores=True)
+                                               rows, f"Season {info.get('season') or '—'}", full_scores=True)
                 embed.set_image(url="attachment://state-intelligence.png")
             except Exception:
                 png = None

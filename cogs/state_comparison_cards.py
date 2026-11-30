@@ -122,7 +122,7 @@ def _png(im):
 
 def card_png(title, first, second, rows, footer="", *, full_scores=False):
     w = 1000
-    h = 188 + len(rows)*146 + 90
+    h = 188 + len(rows)*146 + (90 if footer else 20)
     im = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(im)
     big, medium, small = _font(44, True), _font(37, True), _font(29)
@@ -159,13 +159,14 @@ def card_png(title, first, second, rows, footer="", *, full_scores=False):
             d.rounded_rectangle((50,bar_y,950,bar_y+8), 4, fill=RED)
             if split:
                 d.rectangle((50,bar_y,50+split,bar_y+8), fill=BLUE)
-    _draw_text(d, (40,h-43), footer, _font(25), MUTED, limit=920)
+    if footer:
+        _draw_text(d, (40,h-43), footer, _font(25), MUTED, limit=920)
     return _png(im)
 
 
-def scout_png(title, state, entries, footer="Whiteout Stats · API snapshot"):
+def scout_png(title, state, entries, footer=""):
     entries = entries[:20]
-    h = 150 + len(entries)*72 + 60
+    h = 150 + len(entries)*72 + (60 if footer else 15)
     im = Image.new("RGB", (1000,h), BG)
     d = ImageDraw.Draw(im)
     _draw_text(d,(40,26),f"State {state} · Top {len(entries)}",_font(44,True),WHITE,limit=920)
@@ -177,7 +178,8 @@ def scout_png(title, state, entries, footer="Whiteout Stats · API snapshot"):
         _draw_text(d,(50,y+32),str(row.get("rank","—"))+".",_font(32,True),BLUE,"lm")
         _draw_text(d,(125,y+32),name,_font(34,True,name),WHITE,"lm",510)
         _draw_text(d,(950,y+32),fmt(row.get("score")),_font(32,True),WHITE,"rm",300)
-    _draw_text(d,(40,h-43),footer,_font(25),MUTED,limit=920)
+    if footer:
+        _draw_text(d,(40,h-43),footer,_font(25),MUTED,limit=920)
     return _png(im)
 
 
