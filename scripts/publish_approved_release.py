@@ -45,16 +45,22 @@ def api(path, *, method="GET", payload=None):
         raise
 
 
-def next_version(previous):
+def next_version(previous, requested=None):
     if previous is None:
+        if requested is not None and requested != FIRST:
+            raise ValueError("Initial release must use FIRST")
         return FIRST
     tag = previous.get("tag_name", "")
     match = VERSION_PATTERN.fullmatch(tag)
     if not match:
         raise ValueError("Unexpected existing stable release tag; refusing to overwrite it")
     version = tuple(int(i) for i in match.groups())
-    if version < FIRST or version[:3] != FIRST[:3]:
+    if version < FIRST or version[:2] != FIRST[:2]:
         raise ValueError("Release series mismatch; manual migration required")
+    if requested is not None:
+        if requested != (*version[:2], version[2] + 1, 0):
+            raise ValueError("Requested release must start the next compatible series")
+        return requested
     return (*version[:3], version[3] + 1)
 
 
@@ -113,7 +119,9 @@ def main():
         print("Branch advanced while checking tests. No release.")
         return
 
-    version = ".".join(map(str, next_version(previous)))
+    marker = re.search(r"\[release:(\d+\.\d+\.\d+\.\d+)\]", commit["commit"]["message"])
+    requested = tuple(map(int, marker.group(1).split("."))) if marker else None
+    version = ".".join(map(str, next_version(previous, requested)))
     tag = "v" + version
     if api("/git/ref/tags/" + urllib.parse.quote(tag, safe="")) is not None:
         raise ValueError("Release tag already exists; refusing to overwrite it")
