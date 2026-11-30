@@ -50,6 +50,8 @@ async def _single_history_send(interaction, embed, view, title, subtitle, rows, 
         chunk = rows[start:start+20]
         result = await _history_visual(embed, title, subtitle, columns, chunk,
             f"Showing {start+1}–{start+len(chunk)} of {total} recorded changes" if chunk else "No recorded changes")
+        if start == 0 and view is not None and "file" in result:
+            view.report_png = result["file"].fp.getvalue()
         await interaction.followup.send(**result, view=view if start == 0 else None, ephemeral=True)
         if "file" not in result:
             break
@@ -77,7 +79,7 @@ async def _recent_edit(view, interaction):
     await interaction.edit_original_response(**result, view=view, attachments=[file] if file else [])
 
 
-async def _open_post_to_channel_picker(interaction: discord.Interaction, embed: discord.Embed):
+async def _open_post_to_channel_picker(interaction: discord.Interaction, embed: discord.Embed, png=None):
     """Show an ephemeral channel picker. On selection, post `embed` to that
     channel publicly with a 'Requested by ...' footer."""
     if interaction.guild is None:
@@ -94,7 +96,7 @@ async def _open_post_to_channel_picker(interaction: discord.Interaction, embed: 
         return
 
     requester = interaction.user
-    view = _PostToChannelPickerView(channels, embed, requester)
+    view = _PostToChannelPickerView(channels, embed, requester, png=png)
     await interaction.response.send_message(
         embed=discord.Embed(
             title=f"{theme.announceIcon} Post History to Channel",
@@ -119,6 +121,7 @@ class _SingleHistoryResultView(discord.ui.View):
         self.alliance_id = alliance_id
         self.history_type = history_type  # "furnace", "nickname", "power", or "combat_power"
         self.embed = embed
+        self.report_png = None
 
     @discord.ui.button(label="Back", emoji=f"{theme.backIcon}",
                        style=discord.ButtonStyle.secondary, row=0)
@@ -144,7 +147,7 @@ class _SingleHistoryResultView(discord.ui.View):
     @discord.ui.button(label="Post to Channel", emoji=f"{theme.announceIcon}",
                        style=discord.ButtonStyle.primary, row=0)
     async def post_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await _open_post_to_channel_picker(interaction, self.embed)
+        await _open_post_to_channel_picker(interaction, self.embed, self.report_png)
 
 
 class _PostToChannelPickerView(discord.ui.View):
@@ -152,10 +155,11 @@ class _PostToChannelPickerView(discord.ui.View):
 
     PAGE_SIZE = 25
 
-    def __init__(self, channels, embed_to_post, requester):
+    def __init__(self, channels, embed_to_post, requester, png=None):
         super().__init__(timeout=menu_timeout())
         self.channels = list(channels)
         self.embed_to_post = embed_to_post
+        self.png = png
         self.requester = requester
         self.page = 0
         self.total_pages = max(
@@ -220,8 +224,14 @@ class _PostToChannelPickerView(discord.ui.View):
             return
         try:
             embed_copy = self.embed_to_post.copy()
-            embed_copy.set_footer(text=f"Requested by {self.requester.display_name}")
-            await channel.send(embed=embed_copy)
+            if self.png:
+                from .watercolor_cards import image_only
+                await channel.send(embed=image_only(embed_copy, "alliance-history.png"),
+                    file=discord.File(io.BytesIO(self.png), filename="alliance-history.png"),
+                    allowed_mentions=discord.AllowedMentions.none())
+            else:
+                embed_copy.set_footer(text=f"Requested by {self.requester.display_name}")
+                await channel.send(embed=embed_copy)
         except discord.Forbidden:
             await interaction.response.edit_message(
                 embed=discord.Embed(
@@ -292,9 +302,9 @@ class AllianceHistory(commands.Cog):
                 changes = cursor.fetchall()
 
             if not changes:
-                await interaction.followup.send(
-                    "No furnace changes found for this player.",
-                    ephemeral=True
+                await interaction.followup.send(**(await _history_visual(
+                    discord.Embed(description="No furnace changes found for this player."), f"Furnace History", f"Chief {fid}",
+                    (("Status", 512, 850, "mm"),), [], "No recorded changes")), ephemeral=True
                 )
                 return
 
@@ -355,9 +365,9 @@ class AllianceHistory(commands.Cog):
                 changes = cursor.fetchall()
 
             if not changes:
-                await interaction.followup.send(
-                    "No nickname changes found for this player.",
-                    ephemeral=True
+                await interaction.followup.send(**(await _history_visual(
+                    discord.Embed(description="No nickname changes found for this player."), f"Nickname History", f"Chief {fid}",
+                    (("Status", 512, 850, "mm"),), [], "No recorded changes")), ephemeral=True
                 )
                 return
 
@@ -552,9 +562,9 @@ class AllianceHistory(commands.Cog):
         try:
             changes = alliance_power_changes.history(fid, metric)
             if not changes:
-                await interaction.followup.send(
-                    f"No {label.lower()} changes found for this player.",
-                    ephemeral=True,
+                await interaction.followup.send(**(await _history_visual(
+                    discord.Embed(description=f"No {label.lower()} changes found for this player."), f"{label} History", f"Chief {fid}",
+                    (("Status", 512, 850, "mm"),), [], "No recorded changes")), ephemeral=True,
                 )
                 return
 
@@ -682,9 +692,9 @@ class AllianceHistory(commands.Cog):
                 members = {fid: name for fid, name in cursor.fetchall()}
 
             if not members:
-                await interaction.followup.send(
-                    f"No level changes found in the last {human_readable_time} for {alliance_name}.",
-                    ephemeral=True
+                await interaction.followup.send(**(await _history_visual(
+                    discord.Embed(description=f"No level changes found in the last {human_readable_time} for {alliance_name}."), f"Furnace Changes", f"{alliance_name} · Last {human_readable_time}",
+                    (("Status", 512, 850, "mm"),), [], "No recorded changes")), ephemeral=True
                 )
                 return
 
@@ -700,9 +710,9 @@ class AllianceHistory(commands.Cog):
                 changes = cursor.fetchall()
 
             if not changes:
-                await interaction.followup.send(
-                    f"No level changes found in the last {human_readable_time} for {alliance_name}.",
-                    ephemeral=True
+                await interaction.followup.send(**(await _history_visual(
+                    discord.Embed(description=f"No level changes found in the last {human_readable_time} for {alliance_name}."), f"Furnace Changes", f"{alliance_name} · Last {human_readable_time}",
+                    (("Status", 512, 850, "mm"),), [], "No recorded changes")), ephemeral=True
                 )
                 return
 
@@ -753,9 +763,9 @@ class AllianceHistory(commands.Cog):
                 members = {fid: name for fid, name in cursor.fetchall()}
 
             if not members:
-                await interaction.followup.send(
-                    f"No nickname changes found in the last {human_readable_time} for {alliance_name}.",
-                    ephemeral=True
+                await interaction.followup.send(**(await _history_visual(
+                    discord.Embed(description=f"No nickname changes found in the last {human_readable_time} for {alliance_name}."), f"Nickname Changes", f"{alliance_name} · Last {human_readable_time}",
+                    (("Status", 512, 850, "mm"),), [], "No recorded changes")), ephemeral=True
                 )
                 return
 
@@ -771,9 +781,9 @@ class AllianceHistory(commands.Cog):
                 changes = cursor.fetchall()
 
             if not changes:
-                await interaction.followup.send(
-                    f"No nickname changes found in the last {human_readable_time} for {alliance_name}.",
-                    ephemeral=True
+                await interaction.followup.send(**(await _history_visual(
+                    discord.Embed(description=f"No nickname changes found in the last {human_readable_time} for {alliance_name}."), f"Nickname Changes", f"{alliance_name} · Last {human_readable_time}",
+                    (("Status", 512, 850, "mm"),), [], "No recorded changes")), ephemeral=True
                 )
                 return
 
@@ -1556,7 +1566,9 @@ class RecentChangesView(discord.ui.View):
     @discord.ui.button(label="Post to Channel", emoji=f"{theme.announceIcon}",
                        style=discord.ButtonStyle.primary, custom_id="history_post", row=1)
     async def post_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await _open_post_to_channel_picker(interaction, self.get_embed())
+        result = await _recent_visual(self)
+        file = result.get("file")
+        await _open_post_to_channel_picker(interaction, self.get_embed(), file.fp.getvalue() if file else None)
 
 
 class RecentNicknameChangesView(discord.ui.View):
@@ -1627,7 +1639,9 @@ class RecentNicknameChangesView(discord.ui.View):
                        style=discord.ButtonStyle.primary,
                        custom_id="history_post_nick", row=1)
     async def post_button(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await _open_post_to_channel_picker(interaction, self.get_embed())
+        result = await _recent_visual(self)
+        file = result.get("file")
+        await _open_post_to_channel_picker(interaction, self.get_embed(), file.fp.getvalue() if file else None)
 
 
 class CustomTimeModalNickname(discord.ui.Modal, title="Custom Time Range"):
