@@ -357,7 +357,7 @@ class Dashboard(QualityView):
     @discord.ui.button(label="Member Preview", emoji="📋", style=discord.ButtonStyle.secondary)
     async def preview(self, interaction, button):
         view=Preview(self.cog, self.alliance_id, self.name, self.owner)
-        await safe_edit_message(interaction, embed=view.make_embed(), view=view)
+        await view.render(interaction)
 
     @discord.ui.button(label="Back", emoji="⬅️", style=discord.ButtonStyle.secondary, row=1)
     async def back(self, interaction, button):
@@ -429,7 +429,7 @@ class MemberPicker(QualityView):
                     self.selected.difference_update(visible)
                     self.selected.update(int(x) for x in menu.values)
                     self.rebuild()
-                    await safe_edit_message(interaction,embed=self.make_embed(),view=self)
+                    await self.render(interaction)
                 else:
                     fid=int(menu.values[0])
                     await safe_edit_message(interaction,
@@ -443,7 +443,7 @@ class MemberPicker(QualityView):
             async def paginate(interaction, d=delta):
                 self.page+=d
                 self.rebuild()
-                await safe_edit_message(interaction,embed=self.make_embed(),view=self)
+                await self.render(interaction)
             b.callback=paginate
             self.add_item(b)
         find=discord.ui.Button(label="Search",emoji="🔎",row=2)
@@ -596,6 +596,39 @@ class Preview(QualityView):
         embed.set_footer(text="T12 skill 0–3 · Unrecorded tiers show Unknown · Stored times use UTC")
         return embed
 
+    def image_bytes(self, rows, page, pages):
+        from .watercolor_cards import report_table_png
+        columns = (("Player", 65, 335, "lm"),
+                   ("Infantry", 485, 175, "mm"),
+                   ("Lancer", 680, 175, "mm"),
+                   ("Marksman", 875, 175, "mm"))
+        def short_tier(tier, skill):
+            if tier == 12:
+                return f"T12 · {skill}/3" if skill in (0, 1, 2, 3) else "T12 · ?"
+            return format_tier(tier, skill)
+        cells = [(name or str(fid), *(short_tier(*q.get(t, (None, None))) for t in TROOPS))
+                 for fid, name, q in rows]
+        return report_table_png("Troop Quality", self.name, columns, cells,
+                                f"Page {page + 1}/{pages} · T12 skill 0–3")
+
+    async def render(self, interaction):
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        rows = await asyncio.to_thread(self.rows)
+        pages = max(1, (len(rows) + 9) // 10)
+        self.page = max(0, min(self.page, pages - 1))
+        self.rebuild()
+        embed = self.make_embed()
+        try:
+            png = await asyncio.to_thread(self.image_bytes,
+                                          rows[self.page*10:(self.page+1)*10], self.page, pages)
+        except Exception:
+            await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
+            return
+        embed.set_image(url="attachment://troop-quality.png")
+        await interaction.edit_original_response(embed=embed, view=self,
+            content=None, attachments=[discord.File(io.BytesIO(png), filename="troop-quality.png")])
+
     def rebuild(self):
         self.clear_items()
         flt=discord.ui.Select(placeholder="Filter members",
@@ -607,7 +640,7 @@ class Preview(QualityView):
             self.filter=flt.values[0]
             self.page=0
             self.rebuild()
-            await safe_edit_message(interaction,embed=self.make_embed(),view=self)
+            await self.render(interaction)
         flt.callback=change_filter
         self.add_item(flt)
         for label,emoji,delta in (("Previous","◀️",-1),("Next","▶️",1)):
@@ -615,7 +648,7 @@ class Preview(QualityView):
             async def page_change(interaction,d=delta):
                 self.page=max(0,self.page+d)
                 self.rebuild()
-                await safe_edit_message(interaction,embed=self.make_embed(),view=self)
+                await self.render(interaction)
             btn.callback=page_change
             self.add_item(btn)
         export=discord.ui.Button(label="Export CSV",emoji="📄",row=2)
@@ -628,10 +661,55 @@ class Preview(QualityView):
                 ephemeral=True)
         export.callback=send_csv
         self.add_item(export)
+        share=discord.ui.Button(label="Post to Channel", row=2, style=discord.ButtonStyle.primary)
+        async def open_share(interaction):
+            await interaction.response.send_message(
+                "Choose a channel in this server to post the current filtered page.",
+                view=TroopReportChannelPicker(self), ephemeral=True)
+        share.callback=open_share
+        self.add_item(share)
         back=discord.ui.Button(label="Back",emoji="⬅️",row=2)
         async def go_back(interaction):await self.go_dashboard(interaction)
         back.callback=go_back
         self.add_item(back)
+
+
+class TroopReportChannelPicker(discord.ui.View):
+    def __init__(self, preview):
+        super().__init__(timeout=120)
+        self.preview = preview
+
+    @discord.ui.select(cls=discord.ui.ChannelSelect,
+                       channel_types=[discord.ChannelType.text, discord.ChannelType.news],
+                       placeholder="Post current page to…")
+    async def channel(self, interaction, select):
+        p = self.preview
+        if not await p.interaction_check(interaction):
+            return
+        guild = interaction.guild
+        target = guild.get_channel(select.values[0].id) if guild else None
+        if target is None or guild.me is None:
+            await interaction.response.send_message("Channel unavailable.", ephemeral=True)
+            return
+        user_perms = target.permissions_for(interaction.user)
+        bot_perms = target.permissions_for(guild.me)
+        if not (user_perms.view_channel and user_perms.send_messages and
+                bot_perms.view_channel and bot_perms.send_messages and bot_perms.attach_files):
+            await interaction.response.send_message("Channel permissions do not allow posting.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        rows = await asyncio.to_thread(p.rows)
+        pages = max(1, (len(rows) + 9) // 10)
+        page = min(p.page, pages-1)
+        try:
+            png = await asyncio.to_thread(p.image_bytes, rows[page*10:(page+1)*10], page, pages)
+            await target.send(file=discord.File(io.BytesIO(png), filename="troop-quality.png"),
+                              allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            await interaction.followup.send("Could not post the report.", ephemeral=True)
+            return
+        self.stop()
+        await interaction.followup.send(f"Report posted to {target.mention}.", ephemeral=True)
 
 
 class TroopQuality(commands.Cog):
@@ -657,7 +735,7 @@ class TroopQuality(commands.Cog):
                          "👥 **Bulk Edit** — multiple members, unchanged fields preserved\n"
                          "📋 **Member Preview** — names, Chief IDs, troop tiers and skill levels"))
         await safe_edit_message(interaction,embed=embed,
-            view=Dashboard(self,alliance_id,name,interaction.user.id,members,recorded))
+            view=Dashboard(self,alliance_id,name,interaction.user.id,members,recorded), clear_attachments=True)
 
 
 async def setup(bot):
