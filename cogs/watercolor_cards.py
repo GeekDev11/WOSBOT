@@ -354,3 +354,23 @@ def image_only(embed, filename):
     result = discord.Embed()
     result.set_image(url=f"attachment://{filename}")
     return result
+
+
+def insert_profile_portrait(png, portrait):
+    """Add a portrait row within the original artwork, without replacing the painted header."""
+    from PIL import ImageDraw
+    try:
+        with Image.open(io.BytesIO(portrait)) as source:
+            if source.width * source.height > 4_000_000:
+                return png
+            avatar = ImageOps.fit(source.convert("RGB"), (140, 140), Image.Resampling.LANCZOS)
+        with Image.open(io.BytesIO(png)) as source:
+            card = source.convert("RGB")
+        row = _plain_row(180)
+        mask = Image.new("L", avatar.size)
+        ImageDraw.Draw(mask).ellipse((0, 0, 139, 139), fill=255)
+        row.paste(avatar, ((W-140)//2, 20), mask)
+        ImageDraw.Draw(row).ellipse(((W-140)//2, 20, (W+140)//2-1, 159), outline=BLUE, width=3)
+        return _combine([card.crop((0,0,W,218)), row, card.crop((0,218,W,card.height))])
+    except Exception:
+        return png
