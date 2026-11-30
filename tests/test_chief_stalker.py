@@ -189,7 +189,9 @@ async def test_check_command_reuses_client_and_shows_refresh(monkeypatch):
             assert kwargs.get("ephemeral") is not True
             assert isinstance(kwargs["view"], CheckRefreshView)
             assert kwargs["view"].requester_id == 42
-            assert kwargs["embed"].fields[0].value == "🟢 Reported online"
+            assert not kwargs["embed"].fields
+            assert kwargs["embed"].image.url == "attachment://player-profile.png"
+            assert kwargs["file"].filename == "player-profile.png"
     class Interaction:
         user = User()
         response = Response()
@@ -265,7 +267,8 @@ async def test_check_saves_snapshot_without_replacing_w(monkeypatch):
     )
     await cog.check.callback(cog, interaction, "12345")
     assert observed == [(12345, payload)]
-    assert sent[0]["embed"].fields[-1].name == "Shield"
+    assert not sent[0]["embed"].fields
+    assert sent[0]["file"].filename == "player-profile.png"
     assert sent[0]["view"].chief_id == 12345
 
 
@@ -380,8 +383,8 @@ async def test_check_player_history_is_private_without_navigation(monkeypatch):
     assert len(sent) == 1
     assert sent[0]["ephemeral"] is True
     assert "view" not in sent[0]
-    assert sent[0]["embed"].fields[0].name == "Saved observations"
-    assert sent[0]["embed"].fields[0].value == "0"
+    assert not sent[0]["embed"].fields
+    assert sent[0]["file"].filename == "player-history.png"
 
 
 def test_wosplayer_command_removed_but_check_and_other_wos_commands_remain():
@@ -392,3 +395,19 @@ def test_wosplayer_command_removed_but_check_and_other_wos_commands_remain():
     assert "wosplayer" not in registered
     assert {"wosshield", "wosheroes", "wosgear"} <= registered
     assert "w" in {command.name for command in WCommand.__cog_app_commands__}
+
+
+def test_profile_image_keeps_reported_data(monkeypatch):
+    from cogs.chief_stalker import profile_report_png
+    from cogs import watercolor_cards
+    def capture(title, subtitle, columns, rows, footer):
+        values = dict(rows)
+        assert values["State"] == "1501"
+        assert values["Activity status"] == "Reported online"
+        assert values["Reported last active"] == "2026-11-13 22:16:16 UTC"
+        assert "Shield" in values
+        assert "8h 23m" in footer
+        return b"verified"
+    monkeypatch.setattr(watercolor_cards, "report_table_png", capture)
+    assert profile_report_png({"age_seconds": 30180, "player": {"kid": 1501,
+        "online": True, "last_active_at": 1794608176}}, 123) == b"verified"
