@@ -53,8 +53,8 @@ def test_dedicated_scout_image():
     from PIL import Image
     import io
     im = Image.open(io.BytesIO(scout_png("Chief Power",1493,[{"rank":1,"name":"سعد","score":123456}])))
-    assert im.width == 1000
-    assert im.height < 400
+    assert im.width == 1024
+    assert 600 < im.height < 1000
 
 
 @pytest.mark.asyncio
@@ -77,14 +77,51 @@ async def test_svs_back_and_home_clear_graphic_in_single_navigation(monkeypatch)
     assert calls == [("intel", {"clear_attachments": True}), ("home", {"clear_attachments": True})]
 
 
-def test_frost_comparison_render():
-    from cogs.state_comparison_cards import card_png
+def test_watercolor_assets_and_dynamic_comparison():
+    from cogs.watercolor_cards import ARTWORK, _art, _painted_bar
+    from cogs.state_comparison_cards import card_png, METRICS, EXTRA
     from PIL import Image
     import io
-    rows = [("Chief power","","",426100000000,269880000000),
-            ("Rank 1","سعد","你好China",200,100),
-            ("Day II · Available Soon","","",None,None)]
-    im = Image.open(io.BytesIO(card_png("Overview",1501,1493,rows,full_scores=True)))
-    assert im.width == 1000
-    assert im.height == 170 + 3*146 + 15
-    assert im.getpixel((450,237)) != im.getpixel((620,237))
+    import zipfile
+
+    assert ARTWORK.is_file()
+    with zipfile.ZipFile(ARTWORK) as archive:
+        assert archive.testzip() is None
+        assert set(archive.namelist()) == {"overview.jpg", "scout.jpg", "svs.jpg"}
+    rows = [(label, "", "", 123456789, 234567890) for label, _ in METRICS]
+    im = Image.open(io.BytesIO(card_png("Overview", 1501, 1493, rows)))
+    assert im.size == _art("overview").size
+    # Original illustration survives byte-for-byte in an unmodified region.
+    assert im.crop((0, 0, 220, 100)).tobytes() == _art("overview").crop((0, 0, 220, 100)).tobytes()
+    reversed_rows = [(label, "", "", b, a) for label, _, _, a, b in rows]
+    reversed_im = Image.open(io.BytesIO(card_png("Overview", 1501, 1493, reversed_rows)))
+    assert im.tobytes() != reversed_im.tobytes()
+    extra = [(label, "", "", 100, 200) for label, _ in EXTRA]
+    assert Image.open(io.BytesIO(card_png("More Stats", 1501, 1493, extra))).height > im.height
+    rank = [(f"Rank {i}", "سعد", "Player", i * 200, i * 100) for i in range(1, 21)]
+    data = card_png("Chief Power", 1501, 1493, rank)
+    assert len(data) < 8 * 1024 * 1024
+    assert Image.open(io.BytesIO(data)).height > 3000
+    # Missing scores must not paint a comparison bar.
+    paper = Image.new("RGB", (100, 20), "white")
+    original = paper.tobytes()
+    _painted_bar(paper, (0, 0, 100, 20), None, 25)
+    assert paper.tobytes() == original
+    _painted_bar(paper, (0, 0, 100, 20), 75, 25)
+    assert paper.tobytes() != original
+
+
+def test_watercolor_svs_all_days_can_be_active():
+    from cogs.state_comparison_cards import card_png, svs_rows
+    from PIL import Image
+    import io
+    days = [{"day": i, "status": "Available Soon", "state_score": 0, "opponent_score": 0}
+            for i in range(1, 6)]
+    info = {"score": 100, "opponent_score": 50, "days": days}
+    before = card_png("SvS preparation", 1493, 1501, svs_rows(info), "Season 47", full_scores=True)
+    for day in days:
+        day.update(status="In Progress", state_score=123456, opponent_score=234567)
+    after = card_png("SvS preparation", 1493, 1501, svs_rows(info), "Season 47", full_scores=True)
+    a, b = Image.open(io.BytesIO(before)), Image.open(io.BytesIO(after))
+    assert a.size == b.size
+    assert a.tobytes() != b.tobytes()
