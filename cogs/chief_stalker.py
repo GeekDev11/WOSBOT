@@ -184,7 +184,7 @@ def check_embed(payload, chief_id):
     return embed
 
 
-def profile_report_png(payload, chief_id):
+def profile_report_png(payload, chief_id, avatar_bytes=None):
     """Use exactly the reported profile fields and the bundled report artwork."""
     import re
     from .watercolor_cards import report_table_png
@@ -203,15 +203,72 @@ def profile_report_png(payload, chief_id):
                 if field.name != "Recorded activity time (UTC)")
     # Shield has two representations of the same timestamp; retain one in the image.
     rows = [(label, value.split(" (")[0] if label == "Shield" else value) for label, value in rows]
-    return report_table_png("Player Profile", embed.title,
+    png = report_table_png("Player Profile", embed.title,
         (("Statistic", 65, 355, "lm"), ("Reported value", 950, 515, "rm")),
         rows, f"{freshness(payload)} · Reported activity may be stale")
+    if avatar_bytes:
+        from .watercolor_cards import insert_profile_portrait
+        return insert_profile_portrait(png, avatar_bytes)
+    return png
+
+
+async def _profile_avatar(payload):
+    """Fetch only public HTTPS image URLs, without credentials or redirects."""
+    import aiohttp
+    import ipaddress
+    import socket
+    from aiohttp.abc import AbstractResolver
+
+    url = payload.get("player", {}).get("avatar_url")
+    if not isinstance(url, str):
+        return None
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return None
+
+    class PublicResolver(AbstractResolver):
+        async def resolve(self, host, port=0, family=socket.AF_INET):
+            records = await asyncio.get_running_loop().getaddrinfo(host, port, family=family,
+                type=socket.SOCK_STREAM)
+            if not records or any(not ipaddress.ip_address(record[4][0]).is_global for record in records):
+                raise OSError("Non-public avatar host")
+            return [{"hostname": host, "host": record[4][0], "port": port,
+                     "family": record[0], "proto": record[2], "flags": socket.AI_NUMERICHOST}
+                    for record in records]
+
+        async def close(self):
+            pass
+
+    try:
+        # Literal addresses bypass aiohttp's resolver and need separate validation.
+        if parsed.port not in (None, 443):
+            return None
+        try:
+            if not ipaddress.ip_address(parsed.hostname).is_global:
+                return None
+        except ValueError:
+            pass
+        async with aiohttp.ClientSession(
+                connector=aiohttp.TCPConnector(resolver=PublicResolver(), use_dns_cache=False),
+                timeout=aiohttp.ClientTimeout(total=4), trust_env=False) as session:
+            async with session.get(url, allow_redirects=False) as response:
+                if response.status != 200 or not response.content_type.startswith("image/"):
+                    return None
+                data = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    data.extend(chunk)
+                    if len(data) > 2 * 1024 * 1024:
+                        return None
+                return bytes(data)
+    except (aiohttp.ClientError, OSError, ValueError, asyncio.TimeoutError):
+        return None
 
 
 async def profile_report_file(payload, chief_id, embed):
     import io
     try:
-        png = await asyncio.to_thread(profile_report_png, payload, chief_id)
+        avatar = await _profile_avatar(payload)
+        png = await asyncio.to_thread(profile_report_png, payload, chief_id, avatar)
     except Exception:
         return None
     embed.set_image(url="attachment://player-profile.png")
