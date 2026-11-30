@@ -109,9 +109,9 @@ def _draw_text(draw, xy, text, font, fill, anchor="lt", limit=0):
     draw.text(xy, text, font=font, fill=fill, anchor=anchor)
 
 
-BLUE, RED = "#478cf5", "#ed5364"
-WHITE, MUTED = "#f3f5fa", "#aab4c5"
-BG, PANEL = "#141923", "#202735"
+BLUE, RED = "#39a5f5", "#f06370"
+WHITE, MUTED = "#f1f6fb", "#a8bdcf"
+BG, PANEL = "#0c2235", "#142e45"
 
 
 def _png(im):
@@ -120,66 +120,127 @@ def _png(im):
     return stream.getvalue()
 
 
-def card_png(title, first, second, rows, footer="", *, full_scores=False):
-    w = 1000
-    h = 188 + len(rows)*146 + (90 if footer else 20)
+def _background(w, h):
+    """Reusable winter header, drawn locally; no external assets or sample data."""
     im = Image.new("RGB", (w, h), BG)
     d = ImageDraw.Draw(im)
-    big, medium, small = _font(44, True), _font(37, True), _font(29)
-    _draw_text(d, (40, 26), title, big, WHITE, limit=920)
-    for x, label, color in ((40, first, BLUE), (520, second, RED)):
-        d.rounded_rectangle((x, 85, x+440, 155), 18, fill=PANEL, outline=color, width=3)
-        _draw_text(d, (x+220, 120), f"State {label}", medium, color, "mm", 410)
-    for i, (label, left, right, x, y) in enumerate(rows):
-        top = 175 + 146*i
-        d.rounded_rectangle((30, top, 970, top+136), 16, fill=PANEL)
-        _draw_text(d, (500, top+12), label, _font(30, True), WHITE, "mt", 900)
+    for y in range(min(h, 200)):
+        f = y / 200
+        d.line((0, y, w, y), fill=(int(24-12*f), int(56-22*f), int(82-29*f)))
+    # Quiet, low-contrast mountain silhouettes frame the header.
+    d.polygon([(0, 90), (0, 40), (70, 8), (130, 75), (195, 36), (272, 120), (0, 120)], fill="#24445e")
+    d.polygon([(w, 110), (w, 42), (w-75, 12), (w-150, 78), (w-210, 37), (w-290, 120), (w, 120)], fill="#24445e")
+    d.polygon([(35, 44), (70, 8), (105, 47), (70, 32)], fill="#7395ae")
+    d.polygon([(w-110, 48), (w-75, 12), (w-40, 48), (w-75, 33)], fill="#7395ae")
+    return im
+
+
+def _panel(d, bounds, fill=PANEL, outline="#35536c", radius=16):
+    d.rounded_rectangle(bounds, radius, fill=fill, outline=outline, width=2)
+
+
+def _pill(d, bounds, text, color, *, active=True, size=32):
+    x0,y0,x1,y1 = bounds
+    fill = ("#163f65" if color == BLUE else "#592e3d") if active else "#20384b"
+    _panel(d, bounds, fill, color if active else "#40576c", 13)
+    _draw_text(d, ((x0+x1)//2,(y0+y1)//2), text, _font(size,True), WHITE if active else MUTED, "mm", x1-x0-18)
+
+
+def _bar(im, bounds, x, y):
+    if not (number(x) and number(y) and x+y):
+        return
+    x0,y0,x1,y1 = bounds
+    split = round((x1-x0)*x/(x+y))
+    mask = Image.new("L",(x1-x0,y1-y0))
+    ImageDraw.Draw(mask).rounded_rectangle((0,0,mask.width-1,mask.height-1), radius=mask.height//2, fill=255)
+    stripe = Image.new("RGB",mask.size,RED)
+    if split:
+        ImageDraw.Draw(stripe).rectangle((0,0,split-1,mask.height),fill=BLUE)
+    # Draw rounded ends with clipped color segments.
+    im.paste(stripe,(x0,y0),mask)
+
+
+def _icon(d, x, y, label):
+    """Small consistent monochrome UI symbols, not embedded game artwork."""
+    _panel(d,(x-25,y-25,x+25,y+25),"#203d55","#41617a",10)
+    ink="#c5dcec"
+    low=label.lower()
+    if "player" in low:
+        d.ellipse((x-7,y-17,x+7,y-3),fill=ink)
+        d.rounded_rectangle((x-15,y+1,x+15,y+16),6,fill=ink)
+    elif "kill" in low:
+        d.line((x-14,y-14,x+14,y+14),fill=ink,width=5)
+        d.line((x+14,y-14,x-14,y+14),fill=ink,width=5)
+    elif low.startswith("day"):
+        d.rounded_rectangle((x-15,y-12,x+15,y+15),4,outline=ink,width=3)
+        d.line((x-15,y-4,x+15,y-4),fill=ink,width=3)
+        for dx in (-8,8):
+            d.line((x+dx,y-17,x+dx,y-8),fill=ink,width=3)
+    elif "power" in low:
+        d.polygon([(x+4,y-18),(x-12,y+3),(x-1,y+3),(x-5,y+18),(x+13,y-5),(x+2,y-5)],fill=ink)
+    else:
+        for i,hh in enumerate((8,16,26)):
+            d.rectangle((x-15+i*11,y+14-hh,x-8+i*11,y+14),fill=ink)
+
+
+def card_png(title, first, second, rows, footer="", *, full_scores=False):
+    w=1000
+    h=170+len(rows)*146+(55 if footer else 15)
+    im=_background(w,h)
+    d=ImageDraw.Draw(im)
+    _draw_text(d,(500,30),title,_font(44,True),WHITE,"mt",920)
+    _pill(d,(30,90,480,150),f"State {first}",BLUE,size=36)
+    _pill(d,(520,90,970,150),f"State {second}",RED,size=36)
+    for i,(label,left,right,x,y) in enumerate(rows):
+        top=160+146*i
+        _panel(d,(20,top,980,top+136))
+        rank=bool(left or right)
+        _draw_text(d,(500,top+9),label,_font(29,True),WHITE,"mt",900)
         if full_scores and not number(x) and not number(y):
-            status = label.rsplit(" · ", 1)[-1].casefold()
-            message = "Not started" if status.replace("_", " ") in {"available soon", "not started", "upcoming", "pending", "locked"} else "Scores unavailable"
-            _draw_text(d, (500, top+77), message, small, MUTED, "mm")
+            status=label.rsplit(" · ",1)[-1].casefold().replace("_"," ")
+            msg="Not started" if status in {"available soon","not started","upcoming","pending","locked"} else "Scores unavailable"
+            _icon(d,65,top+78,label)
+            _panel(d,(340,top+56,660,top+108),"#20384b","#40576c",16)
+            _draw_text(d,(500,top+82),msg,_font(25),MUTED,"mm",300)
             continue
-        if left or right:
-            _draw_text(d, (50, top+48), left, _font(31, True, left), WHITE, limit=425)
-            _draw_text(d, (950, top+48), right, _font(31, True, right), WHITE, "rt", 425)
-        show = fmt if full_scores or label == "Active players" else compact
-        win_a, win_b = number(x) and number(y) and x>y, number(x) and number(y) and y>x
-        sy = top+82 if left or right else top+54
-        _draw_text(d, (50, sy), show(x), medium, BLUE if win_a else WHITE, limit=420)
-        _draw_text(d, (950, sy), show(y), medium, RED if win_b else WHITE, "rt", 420)
-        if not (left or right):
-            lead = f"State {first if win_a else second} leads +{compact(abs(x-y))}" if win_a or win_b else "Tied" if number(x) and number(y) else "Unavailable"
-            _draw_text(d, (500, top+96), lead, _font(23, True), BLUE if win_a else RED if win_b else MUTED, "mm", 880)
-        elif win_a or win_b:
-            _draw_text(d, (500, top+92), "LEAD", _font(20, True), BLUE if win_a else RED, "mm")
-            d.ellipse((475 if win_a else 513, top+104, 487 if win_a else 525, top+116), fill=BLUE if win_a else RED)
-        if number(x) and number(y) and x+y:
-            bar_y = top+122
-            split = round(900*x/(x+y))
-            d.rounded_rectangle((50,bar_y,950,bar_y+8), 4, fill=RED)
-            if split:
-                d.rectangle((50,bar_y,50+split,bar_y+8), fill=BLUE)
+        wa=number(x) and number(y) and x>y
+        wb=number(x) and number(y) and y>x
+        show=fmt if full_scores or label=="Active players" else compact
+        if rank:
+            _draw_text(d,(42,top+45),left,_font(29,True,left),WHITE,limit=420)
+            _draw_text(d,(958,top+45),right,_font(29,True,right),WHITE,"rt",420)
+            _pill(d,(40,top+78,355,top+117),show(x),BLUE,active=wa,size=29)
+            _pill(d,(645,top+78,960,top+117),show(y),RED,active=wb,size=29)
+            _draw_text(d,(500,top+98),"← Leads" if wa else "Leads →" if wb else "Tied" if number(x) and number(y) else "Unavailable",_font(22,True),BLUE if wa else RED if wb else MUTED,"mm",260)
+            _bar(im,(40,top+123,960,top+131),x,y)
+        else:
+            _icon(d,64,top+78,label)
+            _pill(d,(105,top+49,420,top+104),show(x),BLUE,active=wa,size=30)
+            _pill(d,(645,top+49,960,top+104),show(y),RED,active=wb,size=30)
+            _bar(im,(432,top+67,633,top+84),x,y)
+            lead=f"State {first if wa else second} leads +{compact(abs(x-y))}" if wa or wb else "Tied" if number(x) and number(y) else "Unavailable"
+            _draw_text(d,(532,top+119),lead,_font(21,True),BLUE if wa else RED if wb else MUTED,"mm",850)
     if footer:
-        _draw_text(d, (40,h-43), footer, _font(25), MUTED, limit=920)
+        _draw_text(d,(500,h-28),footer,_font(23),MUTED,"mm",920)
     return _png(im)
 
 
 def scout_png(title, state, entries, footer=""):
-    entries = entries[:20]
-    h = 150 + len(entries)*72 + (60 if footer else 15)
-    im = Image.new("RGB", (1000,h), BG)
-    d = ImageDraw.Draw(im)
-    _draw_text(d,(40,26),f"State {state} · Top {len(entries)}",_font(44,True),WHITE,limit=920)
-    _draw_text(d,(40,88),title,_font(32,True),BLUE,limit=920)
+    entries=entries[:20]
+    h=150+len(entries)*72+(55 if footer else 15)
+    im=_background(1000,h)
+    d=ImageDraw.Draw(im)
+    _draw_text(d,(500,24),f"State {state} · Top {len(entries)}",_font(44,True),WHITE,"mt",920)
+    _pill(d,(250,82,750,137),title,BLUE,size=31)
     for i,row in enumerate(entries):
         y=145+i*72
-        d.rounded_rectangle((30,y,970,y+64),12,fill=PANEL)
+        _panel(d,(25,y,975,y+64),radius=13)
+        _pill(d,(38,y+8,113,y+56),str(row.get("rank","—")),BLUE,size=29)
         name=str(row.get("name") or "Unknown")
-        _draw_text(d,(50,y+32),str(row.get("rank","—"))+".",_font(32,True),BLUE,"lm")
-        _draw_text(d,(125,y+32),name,_font(34,True,name),WHITE,"lm",510)
-        _draw_text(d,(950,y+32),fmt(row.get("score")),_font(32,True),WHITE,"rm",300)
+        _draw_text(d,(135,y+32),name,_font(33,True,name),WHITE,"lm",480)
+        _draw_text(d,(953,y+32),fmt(row.get("score")),_font(32,True),WHITE,"rm",320)
     if footer:
-        _draw_text(d,(40,h-43),footer,_font(25),MUTED,limit=920)
+        _draw_text(d,(500,h-28),footer,_font(23),MUTED,"mm",920)
     return _png(im)
 
 

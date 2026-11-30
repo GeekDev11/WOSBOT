@@ -75,3 +75,16 @@ async def test_svs_back_and_home_clear_graphic_in_single_navigation(monkeypatch)
     await view.back.callback(interaction)
     await view.home.callback(interaction)
     assert calls == [("intel", {"clear_attachments": True}), ("home", {"clear_attachments": True})]
+
+
+def test_frost_comparison_render():
+    from cogs.state_comparison_cards import card_png
+    from PIL import Image
+    import io
+    rows = [("Chief power","","",426100000000,269880000000),
+            ("Rank 1","سعد","你好China",200,100),
+            ("Day II · Available Soon","","",None,None)]
+    im = Image.open(io.BytesIO(card_png("Overview",1501,1493,rows,full_scores=True)))
+    assert im.width == 1000
+    assert im.height == 170 + 3*146 + 15
+    assert im.getpixel((450,237)) != im.getpixel((620,237))
