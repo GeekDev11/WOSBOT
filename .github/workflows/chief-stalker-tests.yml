@@ -113,6 +113,16 @@ jobs:
             exit 1
           fi
 
+      - name: Render watercolor report previews
+        run: python -m scripts.render_report_previews
+      - name: Upload actual rendered reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: watercolor-report-previews
+          path: report-previews/*.png
+          if-no-files-found: error
+          retention-days: 14
+
   simcord-ui:
     name: SimCord UI and callback regression
     runs-on: ubuntu-latest
