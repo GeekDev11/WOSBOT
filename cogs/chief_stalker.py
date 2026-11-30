@@ -45,7 +45,9 @@ def with_include(profile, sections):
 def freshness(payload):
     age = payload.get("age_seconds") if isinstance(payload, dict) else None
     if isinstance(age, (int, float)) and not isinstance(age, bool) and age >= 0:
-        return f"API snapshot age: {round(age / 60)} min"
+        minutes = round(age / 60)
+        hours, remainder = divmod(minutes, 60)
+        return f"Recorded {hours}h {remainder}m ago" if hours else f"Recorded {minutes}m ago"
     return "API snapshot age unknown"
 
 
@@ -150,7 +152,7 @@ def check_embed(payload, chief_id):
         )
     for label, key in (("State", "state"), ("Power", "power"), ("Kills", "kills"), ("VIP", "vip")):
         value = data[key]
-        formatted = f"{value:,}" if type(value) is int else short(value, "Not reported", 80)
+        formatted = f"{value:,}" if type(value) is int and key == "power" or type(value) is int and key == "kills" else short(value, "Not reported", 80)
         embed.add_field(name=label, value=formatted, inline=True)
     furnace = data["furnace"]
     embed.add_field(
@@ -192,7 +194,7 @@ def profile_report_png(payload, chief_id):
     def plain(value):
         def timestamp(match):
             try:
-                return datetime.fromtimestamp(int(match.group(1)), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                return datetime.fromtimestamp(int(match.group(1)), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
             except (ValueError, OverflowError, OSError):
                 return "Not reported"
         return re.sub(r"<t:(\d+):[A-Za-z]>", timestamp, value).replace("🟢 ", "").replace("⚪ ", "")
@@ -203,7 +205,7 @@ def profile_report_png(payload, chief_id):
     rows = [(label, value.split(" (")[0] if label == "Shield" else value) for label, value in rows]
     return report_table_png("Player Profile", embed.title,
         (("Statistic", 65, 355, "lm"), ("Reported value", 950, 515, "rm")),
-        rows, "Reported snapshot · Activity may be stale")
+        rows, f"{freshness(payload)} · Reported activity may be stale")
 
 
 async def profile_report_file(payload, chief_id, embed):
@@ -278,6 +280,9 @@ class CheckRefreshView(discord.ui.View):
         embed.add_field(name="Saved observations", value=str(len(rows)))
         embed.set_footer(text="Historical changes reflect source snapshots, not actual login times")
         file = await history_report_file(self.chief_id, rows, embed)
+        if file:
+            from .watercolor_cards import image_only
+            embed = image_only(embed, "player-history.png")
         await interaction.followup.send(embed=embed, ephemeral=True, **({"file": file} if file else {}))
 
     @discord.ui.button(label="Arena Heroes", style=discord.ButtonStyle.secondary, emoji="⚔️", row=0)
@@ -301,6 +306,9 @@ class CheckRefreshView(discord.ui.View):
             return
         await self.cog.save_observation(self.chief_id, payload)
         file = await profile_report_file(payload, self.chief_id, embed)
+        if file:
+            from .watercolor_cards import image_only
+            embed = image_only(embed, "player-profile.png")
         await interaction.edit_original_response(embed=embed, view=self,
                                                  attachments=[file] if file else [])
 
@@ -381,6 +389,9 @@ class ChiefStalker(commands.Cog):
             return
         await self.save_observation(numeric_id, payload)
         file = await profile_report_file(payload, numeric_id, embed)
+        if file:
+            from .watercolor_cards import image_only
+            embed = image_only(embed, "player-profile.png")
         await interaction.followup.send(
             embed=embed, ephemeral=private,
             **({"file": file} if file else {}),
