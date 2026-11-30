@@ -549,9 +549,7 @@ class ConfirmSave(QualityView):
             await interaction.followup.send(f"Could not save troop quality: {exc}",ephemeral=True)
             return
         view=Preview(self.cog,self.alliance_id,self.name,self.owner)
-        await interaction.edit_original_response(
-            embed=view.make_embed(extra=f"✅ Saved {count} troop changes for {len(self.fids)} member(s)."),
-            view=view)
+        await view.render(interaction, extra=f"✅ Saved {count} troop changes for {len(self.fids)} member(s).")
 
     @discord.ui.button(label="Cancel",emoji="⬅️",style=discord.ButtonStyle.secondary)
     async def cancel(self,interaction,button):
@@ -569,16 +567,17 @@ class Preview(QualityView):
         self.filter="all"
         self.rebuild()
 
-    def rows(self):
+    def rows(self, selected_filter=None):
+        selected_filter = self.filter if selected_filter is None else selected_filter
         members=read_members(self.alliance_id)
         quality=read_quality([fid for fid,_ in members])
         filtered=[]
         for fid,name in members:
             q=quality.get(fid,{})
             values=[q.get(t,(None,None)) for t in TROOPS]
-            if self.filter=="t12" and not any(v[0]==12 for v in values):continue
-            if self.filter=="t11" and not any(v[0]==11 for v in values):continue
-            if self.filter=="unknown" and all(v[0] is not None for v in values):continue
+            if selected_filter=="t12" and not any(v[0]==12 for v in values):continue
+            if selected_filter=="t11" and not any(v[0]==11 for v in values):continue
+            if selected_filter=="unknown" and all(v[0] is not None for v in values):continue
             filtered.append((fid,name,q))
         return filtered
 
@@ -611,20 +610,21 @@ class Preview(QualityView):
         return report_table_png("Troop Quality", self.name, columns, cells,
                                 f"Page {page + 1}/{pages} · T12 skill 0–3")
 
-    async def render(self, interaction):
+    async def render(self, interaction, extra=""):
         if not interaction.response.is_done():
             await interaction.response.defer()
         rows = await asyncio.to_thread(self.rows)
         pages = max(1, (len(rows) + 9) // 10)
         self.page = max(0, min(self.page, pages - 1))
         self.rebuild()
-        embed = self.make_embed()
+        embed = self.make_embed(extra=extra)
         try:
             png = await asyncio.to_thread(self.image_bytes,
                                           rows[self.page*10:(self.page+1)*10], self.page, pages)
         except Exception:
             await safe_edit_message(interaction, embed=embed, view=self, clear_attachments=True)
             return
+        embed.description = (extra + "\n" if extra else "") + f"{len(rows)} matching members · Page {self.page + 1}/{pages}"
         embed.set_image(url="attachment://troop-quality.png")
         await interaction.edit_original_response(embed=embed, view=self,
             content=None, attachments=[discord.File(io.BytesIO(png), filename="troop-quality.png")])
@@ -665,9 +665,16 @@ class Preview(QualityView):
         async def open_share(interaction):
             await interaction.response.send_message(
                 "Choose a channel in this server to post the current filtered page.",
-                view=TroopReportChannelPicker(self), ephemeral=True)
+                view=TroopReportChannelPicker(self, False), ephemeral=True)
         share.callback=open_share
         self.add_item(share)
+        full=discord.ui.Button(label="Share Filtered Report", row=2)
+        async def open_full(interaction):
+            await interaction.response.send_message(
+                "Choose a channel to post all matching report pages.",
+                view=TroopReportChannelPicker(self, True), ephemeral=True)
+        full.callback=open_full
+        self.add_item(full)
         back=discord.ui.Button(label="Back",emoji="⬅️",row=2)
         async def go_back(interaction):await self.go_dashboard(interaction)
         back.callback=go_back
@@ -675,9 +682,12 @@ class Preview(QualityView):
 
 
 class TroopReportChannelPicker(discord.ui.View):
-    def __init__(self, preview):
+    def __init__(self, preview, all_pages=False):
         super().__init__(timeout=120)
         self.preview = preview
+        self.all_pages = all_pages
+        self.page = preview.page
+        self.filter = preview.filter
 
     @discord.ui.select(cls=discord.ui.ChannelSelect,
                        channel_types=[discord.ChannelType.text, discord.ChannelType.news],
@@ -698,13 +708,15 @@ class TroopReportChannelPicker(discord.ui.View):
             await interaction.response.send_message("Channel permissions do not allow posting.", ephemeral=True)
             return
         await interaction.response.defer(ephemeral=True)
-        rows = await asyncio.to_thread(p.rows)
+        rows = await asyncio.to_thread(p.rows, self.filter)
         pages = max(1, (len(rows) + 9) // 10)
-        page = min(p.page, pages-1)
+        page = min(self.page, pages-1)
         try:
-            png = await asyncio.to_thread(p.image_bytes, rows[page*10:(page+1)*10], page, pages)
-            await target.send(file=discord.File(io.BytesIO(png), filename="troop-quality.png"),
-                              allowed_mentions=discord.AllowedMentions.none())
+            indices = range(pages) if self.all_pages else (page,)
+            for idx in indices:
+                png = await asyncio.to_thread(p.image_bytes, rows[idx*10:(idx+1)*10], idx, pages)
+                await target.send(file=discord.File(io.BytesIO(png), filename=f"troop-quality-{idx+1}.png"),
+                                  allowed_mentions=discord.AllowedMentions.none())
         except Exception:
             await interaction.followup.send("Could not post the report.", ephemeral=True)
             return
