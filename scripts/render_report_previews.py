@@ -58,3 +58,13 @@ assert file is not None and not embed.fields and not embed.description
 save("bear-trap", file.fp.getvalue())
 
 # Release 2.3.1.1: regression suite and eight production-renderer previews reviewed.
+
+# Exercise the new reports with synthetic values and genuine bundled assets.
+from cogs.player_inspector_reports import arena_png, detailed_pngs, chief_pngs, asset_index
+assert asset_index(), "Game asset archive is empty or unavailable"
+heroes = [{"position": i+1, "name": name, "level": 80, "star_label": "4-Star (Tier 3)" if i == 0 else "5-Star", "exclusive_gear_level": 8, "gear": [{"name": gear, "quality_key": "legendary", "enhancement_level": 100 + i*20, "refine_level": 10} for gear in ("Guardian Goggles", "Guardian Gauntlets", "Guardian Belt", "Guardian Boots")]} for i,name in enumerate(("Eleonora","Gregory","Blanchette","Freya","Rufus"))]
+save("arena-defence", arena_png(heroes, "Example chief", {}))
+for i,png in enumerate(detailed_pngs({"player":{"power":123456789},"ranks":{"leaderboards":[{"name":"Gear Forge","value":42,"state_rank":3}]},"troops":{"troops":[{"type":"infantry","tier":12,"fire_crystal_level":10}]}}, "Example chief")):
+    save(f"player-detailed-{i+1}", png)
+for i,png in enumerate(chief_pngs([{"name":"Example equipment","tier":3,"star":2,"strength_level":10,"gems":[{"slot":1,"id":123}]}], "Example chief")):
+    save(f"chief-gear-{i+1}", png)
