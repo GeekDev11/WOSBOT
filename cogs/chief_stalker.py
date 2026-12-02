@@ -275,6 +275,19 @@ async def profile_report_file(payload, chief_id, embed):
     return discord.File(io.BytesIO(png), filename="player-profile.png")
 
 
+def report_subtitle(payload, chief_id):
+    return short(basic_fields(payload).get("name"), f"Chief {chief_id}", 120)
+
+
+async def send_report_pages(interaction, pages, prefix):
+    import io
+    for index, png in enumerate(pages, 1):
+        filename = f"{prefix}-{index}.png"
+        embed = discord.Embed()
+        embed.set_image(url=f"attachment://{filename}")
+        await interaction.followup.send(embed=embed, file=discord.File(io.BytesIO(png), filename=filename), ephemeral=True)
+
+
 class CheckRefreshView(discord.ui.View):
     """User-scoped refresh; reuses the existing API client and quota limits."""
 
@@ -349,6 +362,26 @@ class CheckRefreshView(discord.ui.View):
     @discord.ui.button(label="Chief Gear", style=discord.ButtonStyle.secondary, emoji="🧰", row=0)
     async def gear(self, interaction: discord.Interaction, button: discord.ui.Button):
         await self.cog.wosgear.callback(self.cog, interaction, str(self.chief_id))
+
+    @discord.ui.button(label="Detailed", style=discord.ButtonStyle.secondary, row=0)
+    async def detailed(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        payload, error = await self.cog.get_player(self.chief_id, include=("base", "ranks", "troops"))
+        if error:
+            await interaction.followup.send(error, ephemeral=True)
+            return
+        from .player_inspector_reports import detailed_pngs
+        try:
+            pages = await asyncio.to_thread(detailed_pngs, payload, report_subtitle(payload, self.chief_id))
+            await send_report_pages(interaction, pages, "detailed")
+        except Exception:
+            from .player_inspector_reports import detailed_rows
+            rows = detailed_rows(payload)
+            for start in range(0, max(1, len(rows)), 20):
+                embed = discord.Embed(title="Detailed")
+                for name, value, rank in rows[start:start+20]:
+                    embed.add_field(name=name[:256], value=(value + (f" · Rank {rank}" if rank else ""))[:1024] or "—", inline=False)
+                await interaction.followup.send(embed=embed, ephemeral=True)
 
     @discord.ui.button(label="Refresh", style=discord.ButtonStyle.secondary, emoji="🔄", row=1)
     async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -501,6 +534,22 @@ class ChiefStalker(commands.Cog):
         if not heroes:
             await interaction.followup.send("No arena defence heroes were reported by the API.", ephemeral=True)
             return
+        try:
+            from .player_inspector_reports import arena_png, fetch_icons, objects
+            images = []
+            for hero in heroes[:5]:
+                images.append(hero)
+                images.extend(objects(hero.get("gear")))
+                if isinstance(hero.get("exclusive_gear"), dict):
+                    images.append(hero["exclusive_gear"])
+            fetched = await fetch_icons(images, _profile_avatar)
+            png = await asyncio.to_thread(arena_png, heroes[:5], report_subtitle(payload, chief_id), fetched)
+            if png:
+                await send_report_pages(interaction, [png], "arena-defence")
+                return
+        except Exception:
+            import logging
+            logging.getLogger("bot").exception("Arena report could not render")
         embed = discord.Embed(title=f"Arena Defence · Chief {chief_id}")
         for number, hero in enumerate(heroes[:5], 1):
             name = short(hero.get("name"), "Unnamed hero", 120)
@@ -536,6 +585,14 @@ class ChiefStalker(commands.Cog):
         if reason:
             await interaction.followup.send(f"{reason}. {freshness(payload)}.", ephemeral=True)
             return
+        try:
+            from .player_inspector_reports import chief_pngs
+            pages = await asyncio.to_thread(chief_pngs, items, report_subtitle(payload, chief_id))
+            await send_report_pages(interaction, pages, "chief-gear")
+            return
+        except Exception:
+            import logging
+            logging.getLogger("bot").exception("Chief gear report could not render")
         embed = discord.Embed(title=f"Chief Equipment · {chief_id}")
         for item in items[:20]:
             label = short(item.get("name") or item.get("slot"), "Equipment", 120)
