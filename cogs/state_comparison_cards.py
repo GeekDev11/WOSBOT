@@ -152,7 +152,7 @@ async def deliver(interaction, embed, png=None, *, private=False):
         app = interaction.app_permissions
         if not (perms.send_messages and app.send_messages and app.embed_links
                 and (png is None or app.attach_files)):
-            await interaction.response.send_message("Cannot post here. Use Export Image instead.", ephemeral=True)
+            await (interaction.followup.send if interaction.response.is_done() else interaction.response.send_message)("Cannot post here. Use Export Image instead.", ephemeral=True)
             return
     kwargs = {"embed": embed.copy(), "ephemeral": private,
               "allowed_mentions": discord.AllowedMentions.none()}
@@ -160,4 +160,4 @@ async def deliver(interaction, embed, png=None, *, private=False):
         kwargs["file"] = discord.File(io.BytesIO(png), filename="state-intelligence.png")
         from .watercolor_cards import image_only
         kwargs["embed"] = image_only(embed, "state-intelligence.png")
-    await interaction.response.send_message(**kwargs)
+    await (interaction.followup.send if interaction.response.is_done() else interaction.response.send_message)(**kwargs)
