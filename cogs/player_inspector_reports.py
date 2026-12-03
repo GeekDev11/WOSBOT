@@ -5,7 +5,7 @@ import asyncio
 from functools import lru_cache
 from pathlib import Path
 from zipfile import ZipFile
-from PIL import Image, ImageDraw, ImageOps, ImageEnhance
+from PIL import Image, ImageDraw, ImageOps, ImageEnhance, ImageColor, ImageFilter
 from . import watercolor_cards as wc
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "intel" / "wos-game-assets.zip"
@@ -33,6 +33,8 @@ def enhancement(item):
     raw = item.get("enhancement_level")
     if type(raw) is not int or raw < 0:
         return None, None
+    if rarity(item) != "legendary" and raw == 0:
+        return None, None
     if rarity(item) == "legendary":
         # Provider's documented enhancement is cumulative; rarity disambiguates +100.
         level = raw - 100 if raw >= 100 else raw
@@ -52,6 +54,7 @@ def asset_index():
                 continue
             stem = re.sub(r"_[0-9a-f]{8}$","",p.stem.lower())
             stem = stem.replace("seaboteur","saboteur")
+            stem = stem + "s" if stem.endswith("gauntlet") else stem
             if stem == "sniper gauntlet":
                 stem += "s"
             category = p.parent.name if p.parent.name in ("portraits","widgets","stars","class_rarity") else "gear"
@@ -124,39 +127,75 @@ def stars(canvas,hero,x,y):
     try:
         with Image.open(io.BytesIO(art)) as im:
             full = ImageOps.contain(im.convert("RGBA"),(36,36))
-        empty = ImageEnhance.Brightness(ImageOps.grayscale(full).convert("RGBA")).enhance(.45)
+        alpha = full.getchannel("A")
+        gray = ImageOps.grayscale(full)
+        full = ImageOps.colorize(gray, "#855009", "#fff4a0", mid="#e8a62c").convert("RGBA")
+        full.putalpha(alpha)
+        empty = ImageOps.colorize(gray, "#293342", "#81909d").convert("RGBA")
         empty.putalpha(full.getchannel("A"))
         for i in range(5):
             image = full if i < progress[0] else empty
             if i == progress[0] and progress[1]:
                 # Six angular segments derived from the actual star artwork.
                 mask = Image.new("L",full.size)
-                ImageDraw.Draw(mask).pieslice((0,0,full.width-1,full.height-1),-90,-90+60*progress[1],fill=255)
+                ImageDraw.Draw(mask).pieslice((0,0,full.width-1,full.height-1),-120,-120+60*progress[1],fill=255)
                 image = Image.composite(full,empty,mask)
             canvas.paste(image,(x+30+i*40,y),image)
     except (OSError,ValueError):
         wc._text(canvas,val(hero.get("star_label") or hero.get("stars")),x+130,y+16,248,size=23)
 
+def gradient_tile(canvas, box, color, radius=16):
+    x,y,w,h = box
+    base = ImageColor.getrgb(color)
+    mask = Image.new("L",(w,h))
+    ImageDraw.Draw(mask).rounded_rectangle((0,0,w-1,h-1),radius=radius,fill=255)
+    shadow = Image.new("RGBA",(w+8,h+8))
+    ImageDraw.Draw(shadow).rounded_rectangle((3,4,w+3,h+4),radius=radius,fill=(0,0,0,125))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(2))
+    canvas.paste(shadow,(x-3,y-2),shadow)
+    tile = Image.new("RGB",(w,h))
+    d = ImageDraw.Draw(tile)
+    for j in range(h):
+        p=j/max(1,h-1)
+        mix=.38*(1-p)
+        shade=.88+.12*(1-p)
+        rgb=tuple(round((v+(255-v)*mix)*shade) for v in base)
+        d.line((0,j,w,j),fill=rgb)
+    d.rounded_rectangle((1,1,w-2,h-2),radius=radius,outline=tuple(round(v*.68) for v in base),width=2)
+    d.rounded_rectangle((3,3,w-4,h-4),radius=radius-3,outline=tuple(round(v+(255-v)*.23) for v in base),width=1)
+    canvas.paste(tile,(x,y),mask)
+
+def gear_slot(item):
+    key=normalize(item.get("name"))
+    for index,tokens in enumerate((("goggle","helmet","head","visor"),("gauntlet","glove","hand"),("belt","armor","waist"),("boot","shoe","feet"))):
+        if any(token in key for token in tokens):
+            return index
+    key=normalize(item.get("slot"))
+    for index,tokens in enumerate((("helmet","head","goggles"),("gloves","gauntlets","hand"),("armor","belt","waist"),("boots","feet"))):
+        if key in tokens:
+            return index
+    return None
+
 def tile(canvas,item,x,y,fetched,widget=False,hero_name=""):
-    d = ImageDraw.Draw(canvas)
-    color = RARITY["mythic"] if widget else RARITY.get(rarity(item),"#b7aa96")
-    d.rounded_rectangle((x,y,x+80,y+102),radius=9,fill=color,outline="#94724e",width=1)
-    name = item.get("name") or item.get("slot")
-    asset = icon_bytes(item,fetched,"widgets" if widget else "gear",hero_name if widget else name)
-    if not paste_icon(canvas,asset,(x+5,y+13,x+75,y+77)):
-        wc._text(canvas,val(name or ("Widget" if widget else "")),x+40,y+48,73,size=15,minimum=11,color="#ffffff")
-    level = item.get("level") if widget else item.get("refine_level")
+    d=ImageDraw.Draw(canvas)
+    color=RARITY["mythic"] if widget else RARITY.get(rarity(item),"#78818c")
+    gradient_tile(canvas,(x,y,82,86),color)
+    name=item.get("name") or item.get("slot")
+    asset=icon_bytes(item,fetched,"widgets" if widget else "gear",hero_name if widget else name)
+    if not paste_icon(canvas,asset,(x+8,y+13,x+74,y+66)):
+        wc._text(canvas,val(name or ("Widget" if widget else "")),x+41,y+43,74,size=15,minimum=10,color="#ffffff")
+    level=item.get("level") if widget else item.get("refine_level")
     if level is not None:
-        wc._text(canvas,"Lv. "+val(level),x+40,y+89,74,size=17,minimum=13,color="#ffffff",bold=True)
+        wc._text(canvas,"Lv. "+val(level),x+41,y+75,75,size=16,minimum=12,color="#fff6d6",bold=True)
     if not widget:
-        n,bg = enhancement(item)
+        n,bg=enhancement(item)
         if n is not None:
-            d.rounded_rectangle((x+30,y-5,x+80,y+18),radius=6,fill=bg)
-            wc._text(canvas,"+"+str(n),x+55,y+6,46,size=17,minimum=12,color="#ffffff",bold=True)
-        troop = item.get("troop_label") or item.get("troop")
-        if str(troop).lower()=="cavalry":
-            troop="lancer"
-        paste_icon(canvas,local_asset("class_rarity",troop),(x+1,y+1,x+23,y+23))
+            d.rounded_rectangle((x+40,y+3,x+79,y+20),radius=8,fill=bg)
+            wc._text(canvas,"+"+str(n),x+59,y+11,36,size=14,minimum=10,color="#ffffff",bold=True)
+        troop=item.get("troop_label") or item.get("troop")
+        troop_names={"cavalry":"lancer","lancer":"cavalry","marksman":"archer","archer":"marksman"}
+        badge=local_asset("class_rarity",troop) or local_asset("class_rarity",troop_names.get(str(troop).lower()))
+        paste_icon(canvas,badge,(x-5,y-5,x+19,y+19))
 
 def ordered_slots(heroes):
     result = [None]*5
@@ -175,61 +214,71 @@ def ordered_slots(heroes):
         return None
     return result
 
+def lineup_title(nickname):
+    return f"{nickname.strip()}'s Lineup" if isinstance(nickname,str) and nickname.strip() else "Arena Lineup"
+
 def arena_png(heroes,subtitle,fetched):
-    slots = ordered_slots(heroes)
+    slots=ordered_slots(heroes)
     if slots is None:
         return None
-    header = wc._art("overview").crop((0,0,wc.W,218))
+    header=wc._art("overview").crop((0,0,wc.W,218))
     wc._text(header,"Arena Defence",512,158,335,size=48,title=True,minimum=24)
-    heading = wc._plain_row(62)
-    wc._text(heading,subtitle,512,31,880,size=30,bold=True)
-    parts = [header,heading]
-    for indexes in ((0,1),(2,3,4)):
-        row = wc._plain_row(440)
-        width = 294
-        gap = 16
-        start = (wc.W-(len(indexes)*width+(len(indexes)-1)*gap))//2
+    heading=wc._plain_row(62)
+    wc._text(heading,lineup_title(subtitle),512,31,880,size=31,bold=True)
+    row=wc._plain_row(716)
+    for row_no,indexes in enumerate(((0,1),(2,3,4))):
+        width=294
+        gap=16
+        start=(wc.W-(len(indexes)*width+(len(indexes)-1)*gap))//2
+        y=10+row_no*354
         for j,i in enumerate(indexes):
-            hero = slots[i]
+            hero=slots[i]
             if hero is None:
                 continue
-            x = start+j*(width+gap)
-            center = x+width//2
-            ImageDraw.Draw(row).rounded_rectangle((x,10,x+width,430),radius=15,outline="#c1a17c",width=2)
-            name = hero.get("name") or ""
-            paste_icon(row,icon_bytes(hero,fetched,"portraits",name),(center-60,17,center+60,137))
-            wc._text(row,name,center,157,270,size=27,bold=True)
-            stars(row,hero,x+17,178)
-            fields = []
+            x=start+j*(width+gap)
+            d=ImageDraw.Draw(row)
+            d.rounded_rectangle((x,y,x+width-1,y+337),radius=17,fill="#111720",outline="#354153",width=2)
+            d.line((x+17,y+2,x+width-18,y+2),fill="#be83e8",width=3)
+            name=hero.get("name") or ""
+            portrait=Image.new("RGB",(78,78),"#222b38")
+            paste_icon(portrait,icon_bytes(hero,fetched,"portraits",name),(0,0,78,78))
+            mask=Image.new("L",(78,78))
+            ImageDraw.Draw(mask).rounded_rectangle((0,0,77,77),radius=12,fill=255)
+            row.paste(portrait,(x+12,y+15),mask)
+            wc._text(row,name,x+102,y+27,180,size=25,minimum=15,bold=True,color="#f2f4f8",anchor="lm")
+            star_panel=Image.new("RGB",(264,38),"#1c2531")
+            stars(star_panel,hero,0,1)
+            star_panel=star_panel.resize((174,25),Image.Resampling.LANCZOS)
+            row.paste(star_panel,(x+102,y+43))
             if hero.get("level") is not None:
-                fields.append("Lv. "+val(hero["level"]))
-            if hero.get("power") is not None:
-                fields.append(val(hero["power"]))
-            wc._text(row," · ".join(fields),center,232,275,size=22)
-            skills = [val(s["level"]) for s in objects(hero.get("skill_levels")) if s.get("level") is not None]
+                wc._text(row,"Lv. "+val(hero["level"]),x+102,y+83,178,size=19,color="#e4e8ef",anchor="lm")
+            skills=[val(k["level"]) for k in objects(hero.get("skill_levels")) if k.get("level") is not None]
             if skills:
-                wc._text(row,"Skills "+" / ".join(skills),center,259,275,size=18)
-            weapon = hero.get("exclusive_gear")
+                wc._text(row,"Skills "+" / ".join(skills),x+14,y+111,266,size=17,color="#b4bfce",anchor="lm")
+            weapon=hero.get("exclusive_gear")
             if not isinstance(weapon,dict):
-                weapon = {}
+                weapon={}
             if weapon or hero.get("exclusive_gear_level") is not None:
-                weapon = dict(weapon)
+                weapon=dict(weapon)
                 if weapon.get("level") is None:
-                    weapon["level"] = hero.get("exclusive_gear_level")
-                tile(row,weapon,center-42,285,fetched,True,name)
-            for k,item in enumerate(objects(hero.get("gear"))[:4]):
-                # Four smaller gear tiles fit under the portrait, surrounding widget.
-                # Two on either side at the same scale in a two-row arrangement.
-                gx = x+7 if k%2==0 else x+207
-                gy = 278 if k<2 else 0
-                if k>=2:
-                    gy=0
-                    # Upper side tiles flank the portrait, not the name or stars.
-                    gy=24
-                tile(row,item,gx,gy,fetched)
-        parts.append(row)
-    parts.append(wc._footer())
-    return wc._combine(parts)
+                    weapon["level"]=hero.get("exclusive_gear_level")
+                tile(row,weapon,x+14,y+137,fetched,True,name)
+            gear=objects(hero.get("gear"))[:4]
+            assigned={}
+            unresolved=[]
+            for item in gear:
+                slot=gear_slot(item)
+                if slot is not None and slot not in assigned:
+                    assigned[slot]=item
+                else:
+                    unresolved.append(item)
+            for index in range(4):
+                if index not in assigned and unresolved:
+                    assigned[index]=unresolved.pop(0)
+            for index,item in assigned.items():
+                col,dy=((1,0),(2,0),(0,98),(1,98))[index]
+                tile(row,item,x+14+92*col,y+137+dy,fetched)
+    return wc._combine([header,heading,row,wc._footer()])
 
 def detailed_rows(payload):
     rows=[]

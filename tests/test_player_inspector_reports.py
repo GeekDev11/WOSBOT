@@ -20,3 +20,13 @@ def test_detailed():
 def test_stars():
     assert star_progress({"star_label":"2-Star (Tier 4)"})==(2,4)
     assert star_progress({}) is None
+
+
+def test_lineup_title_and_unenhanced_gear():
+    from cogs.player_inspector_reports import lineup_title, gear_slot
+    assert lineup_title("Napa") == "Napa's Lineup"
+    assert lineup_title(None) == "Arena Lineup"
+    assert enhancement({"quality_key":"mythic","enhancement_level":0}) == (None,None)
+    assert enhancement({"quality_key":"legendary","enhancement_level":100})[0] == 0
+    assert gear_slot({"name":"Sniper Gauntlets"}) == 1
+    assert gear_slot({"name":"Guardian Belt"}) == 2

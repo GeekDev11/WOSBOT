@@ -543,7 +543,7 @@ class ChiefStalker(commands.Cog):
                 if isinstance(hero.get("exclusive_gear"), dict):
                     images.append(hero["exclusive_gear"])
             fetched = await fetch_icons(images, _profile_avatar)
-            png = await asyncio.to_thread(arena_png, heroes[:5], report_subtitle(payload, chief_id), fetched)
+            png = await asyncio.to_thread(arena_png, heroes[:5], basic_fields(payload).get("name"), fetched)
             if png:
                 await send_report_pages(interaction, [png], "arena-defence")
                 return
