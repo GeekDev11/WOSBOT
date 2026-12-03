@@ -288,6 +288,22 @@ async def send_report_pages(interaction, pages, prefix):
         await interaction.followup.send(embed=embed, file=discord.File(io.BytesIO(png), filename=filename), ephemeral=True)
 
 
+class InspectorSearchModal(discord.ui.Modal, title="Search Another Player"):
+    chief_id = discord.ui.TextInput(label="Chief ID", placeholder="Enter Chief ID", max_length=16)
+
+    def __init__(self, parent):
+        super().__init__()
+        self.parent = parent
+
+    async def on_submit(self, interaction):
+        if interaction.user.id != self.parent.requester_id:
+            return await interaction.response.send_message("This search belongs to another member.", ephemeral=True)
+        fid = str(self.chief_id.value).strip()
+        if not fid.isascii() or not fid.isdecimal() or int(fid) <= 0:
+            return await interaction.response.send_message("Enter a valid Chief ID.", ephemeral=True)
+        await self.parent.load_profile(interaction, int(fid))
+
+
 class CheckRefreshView(discord.ui.View):
     """User-scoped refresh; reuses the existing API client and quota limits."""
 
@@ -323,6 +339,61 @@ class CheckRefreshView(discord.ui.View):
             return False
         return True
 
+    @discord.ui.button(label="Search Another Player", style=discord.ButtonStyle.primary, row=1)
+    async def search(self, interaction, button):
+        await interaction.response.send_modal(InspectorSearchModal(self))
+
+    @discord.ui.button(label="Share", style=discord.ButtonStyle.primary, row=2)
+    async def share(self, interaction, button):
+        await self.deliver_current(interaction, False)
+
+    @discord.ui.button(label="Export Image", style=discord.ButtonStyle.secondary, row=2)
+    async def export(self, interaction, button):
+        await self.deliver_current(interaction, True)
+
+    async def deliver_current(self, interaction, private):
+        if getattr(self, "_sharing", False):
+            return await interaction.response.send_message("A report is already being prepared.", ephemeral=True)
+        message = interaction.message
+        if not private:
+            perms, app = interaction.permissions, interaction.app_permissions
+            if not (perms.send_messages and app.send_messages and app.embed_links and
+                    (not message.attachments or app.attach_files)):
+                return await interaction.response.send_message("Cannot post here. Use Export Image instead.", ephemeral=True)
+        if private and not message.attachments:
+            return await interaction.response.send_message("No image available for this report.", ephemeral=True)
+        self._sharing = True
+        try:
+            await interaction.response.defer(ephemeral=private, thinking=True)
+            files = [await attachment.to_file() for attachment in message.attachments]
+            await interaction.followup.send(embeds=[e.copy() for e in message.embeds], files=files,
+                                            ephemeral=private, allowed_mentions=discord.AllowedMentions.none())
+        except Exception:
+            await interaction.followup.send("Could not deliver the report. Please try again.", ephemeral=True)
+        finally:
+            self._sharing = False
+
+    @discord.ui.button(label="Back to Intelligence", style=discord.ButtonStyle.secondary, row=3)
+    async def back(self, interaction, button):
+        from .command_center import open_section
+        center = self.cog.bot.get_cog("MainMenu")
+        if center is None:
+            return await interaction.response.send_message("Intelligence menu is unavailable.", ephemeral=True)
+        await open_section(center, interaction, "intel", clear_attachments=True)
+        self.stop()
+
+    @discord.ui.button(label="Main Menu", style=discord.ButtonStyle.secondary, row=3)
+    async def home(self, interaction, button):
+        center = self.cog.bot.get_cog("MainMenu")
+        if center is None:
+            return await interaction.response.send_message("Main Menu is unavailable.", ephemeral=True)
+        await center.show_main_menu(interaction, clear_attachments=True)
+        self.stop()
+
+    @discord.ui.button(label="Back to Player Profile", style=discord.ButtonStyle.secondary, row=2)
+    async def profile(self, interaction, button):
+        await self.load_profile(interaction, self.chief_id)
+
     @discord.ui.button(label="Stored Profile", style=discord.ButtonStyle.secondary, emoji="💾", row=0)
     async def stored(self, interaction: discord.Interaction, button: discord.ui.Button):
         """Read /w's existing record without changing /w or exposing this tab publicly."""
@@ -331,7 +402,7 @@ class CheckRefreshView(discord.ui.View):
             await interaction.response.send_message(
                 "Stored profile lookup is unavailable.", ephemeral=True)
             return
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
         try:
             stored = await asyncio.to_thread(target._read_stored, str(self.chief_id))
             if stored is None:
@@ -340,7 +411,7 @@ class CheckRefreshView(discord.ui.View):
                 return
             from .alliance_w_command import stored_profile_embed
             embed = stored_profile_embed(str(self.chief_id), *stored)
-            await interaction.followup.send(embed=embed, ephemeral=True)
+            await interaction.edit_original_response(content=None, embed=embed, view=self, attachments=[])
         except Exception:
             import logging
             logging.getLogger("bot").exception("Could not load /check stored profile")
@@ -352,7 +423,7 @@ class CheckRefreshView(discord.ui.View):
         # /check's detail results are clean, private embeds. The standalone
         # /woshistory command retains its Intelligence navigation buttons.
         from .wos_player_history import load_history, delta_text, history_report_file
-        await interaction.response.defer(ephemeral=True, thinking=True)
+        await interaction.response.defer()
         try:
             rows = await asyncio.to_thread(load_history, self.chief_id)
         except Exception:
@@ -370,7 +441,7 @@ class CheckRefreshView(discord.ui.View):
         if file:
             from .watercolor_cards import image_only
             embed = image_only(embed, "player-history.png")
-        await interaction.followup.send(embed=embed, ephemeral=True, **({"file": file} if file else {}))
+        await interaction.edit_original_response(content=None, embed=embed, view=self, attachments=[file] if file else [])
 
     @discord.ui.button(label="Arena Heroes", style=discord.ButtonStyle.secondary, emoji="⚔️", row=0)
     async def heroes(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -402,21 +473,25 @@ class CheckRefreshView(discord.ui.View):
 
     @discord.ui.button(label="Refresh", style=discord.ButtonStyle.secondary, emoji="🔄", row=1)
     async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.load_profile(interaction, self.chief_id)
+
+    async def load_profile(self, interaction, fid):
         await interaction.response.defer()
-        payload, error = await self.cog.get_player(self.chief_id)
+        payload, error = await self.cog.get_player(fid)
         if error:
             await interaction.followup.send(error, ephemeral=True)
             return
-        embed = check_embed(payload, self.chief_id)
+        embed = check_embed(payload, fid)
         if embed is None:
             await interaction.followup.send("No player object was found in the API response.", ephemeral=True)
             return
-        await self.cog.save_observation(self.chief_id, payload)
-        file = await profile_report_file(payload, self.chief_id, embed)
+        await self.cog.save_observation(fid, payload)
+        file = await profile_report_file(payload, fid, embed)
         if file:
             from .watercolor_cards import image_only
             embed = image_only(embed, "player-profile.png")
-        await interaction.edit_original_response(embed=embed, view=self,
+        self.chief_id = fid
+        await interaction.edit_original_response(content=None, embed=embed, view=self,
                                                  attachments=[file] if file else [])
 
 
