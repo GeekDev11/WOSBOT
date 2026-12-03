@@ -130,29 +130,23 @@ def test_same_day_overlapping_minister_types_are_rejected(config):
     assert read(config,"SELECT COUNT(*) FROM appointments")[0][0]==0
 
 
-def test_unlinked_roster_fid_first_successful_booking_claims_id(config):
-    member=service.lookup_for_member(14,501,101)
-    assert member["name"]=="Four" and member["alliance_name"]=="VEN"
-    assert service.book_many(101,501,14,{"Research Day":"12:30"})=={"Research Day":None}
-    assert read(config,"SELECT discord_id,claim_source FROM minister_player_claims WHERE fid=?",14)==[
-        (101,"first_reservation")
-    ]
-    with pytest.raises(PermissionError,match="claimed"):
-        service.lookup_for_member(14,501,102)
-    with pytest.raises(PermissionError,match="claimed"):
-        service.book_many(102,501,14,{"Research Day":"13:00"})
-    assert read(config,"SELECT time FROM appointments WHERE fid=?",14)==[("12:30",)]
+def test_unlinked_roster_fid_requires_verified_link(config):
+    assert service.request_link(14,501,101) is False
+    with pytest.raises(PermissionError,match="verification"):
+        service.book_many(101,501,14,{"Research Day":"12:30"})
+    assert read(config,"SELECT * FROM appointments WHERE fid=14")==[]
+    assert read(config,"SELECT discord_id FROM minister_pending_links WHERE fid=14")==[(101,)]
 
 
 def test_failed_booking_never_claims_roster_fid(config):
     service.book_many(101,501,11,{"Research Day":"12:30"})
-    with pytest.raises(ValueError,match="already been booked"):
+    with pytest.raises(PermissionError):
         service.book_many(102,501,14,{"Research Day":"12:30"})
     assert read(config,"SELECT COUNT(*) FROM minister_player_claims WHERE fid=?",14)==[(0,)]
 
 
 def test_member_cannot_claim_existing_discord_link(config):
-    with pytest.raises(PermissionError,match="linked"):
+    with pytest.raises(PermissionError,match="verification"):
         service.lookup_for_member(13,501,101)
 
 
@@ -163,13 +157,15 @@ def test_different_server_cannot_search_or_book_roster_fid(config):
         service.book_many(101,501,15,{"Research Day":"12:30"})
 
 
-def test_admin_transfer_recovers_wrong_first_claim_and_reminders(config):
+def test_admin_transfer_recovers_wrong_first_claim_and_reminders(config,monkeypatch):
+    monkeypatch.setattr(service.PermissionManager,"can_access_alliance",lambda *a: True)
+    service.manage_link(14,501,101,999)
     service.book_many(101,501,14,{"Research Day":"12:30"})
     old=service.transfer_claim(14,501,102,999)
     assert old==101
-    assert read(config,"SELECT discord_id FROM minister_player_claims WHERE fid=?",14)==[(102,)]
-    assert read(config,"SELECT discord_id FROM minister_booking_owners WHERE fid=?",14)==[(102,)]
-    assert read(config,"SELECT old_discord_id,new_discord_id,changed_by FROM minister_claim_audit")==[
+    assert read(config,"SELECT discord_id FROM minister_account_overrides WHERE fid=?",14)==[(102,)]
+    assert read(config,"SELECT discord_id FROM minister_booking_owners WHERE fid=?",14)==[]
+    assert read(config,"SELECT old_discord_id,new_discord_id,changed_by FROM minister_claim_audit ORDER BY id DESC LIMIT 1")==[
         (101,102,999)
     ]
     with pytest.raises(PermissionError):
@@ -181,7 +177,7 @@ def test_admin_transfer_recovers_wrong_first_claim_and_reminders(config):
 def test_first_claim_cannot_move_unowned_legacy_admin_reservation(config):
     with sqlite3.connect(config) as db:
         db.execute("INSERT INTO appointments VALUES(14,'Research Day','12:30',2)")
-    with pytest.raises(PermissionError,match="older administrator-created"):
+    with pytest.raises(PermissionError,match="verification"):
         service.book_many(101,501,14,{"Research Day":"13:00"})
     assert read(config,"SELECT COUNT(*) FROM minister_player_claims WHERE fid=?",14)==[(0,)]
     assert read(config,"SELECT time FROM appointments WHERE fid=?",14)==[("12:30",)]
@@ -190,17 +186,21 @@ def test_first_claim_cannot_move_unowned_legacy_admin_reservation(config):
 def test_prior_admin_approval_not_silently_overridden(config):
     with sqlite3.connect(config) as db:
         db.execute("INSERT INTO minister_player_approvals VALUES(14,102,501,999,'2026-01-01')")
-    with pytest.raises(PermissionError,match="administrator-approved"):
+    with pytest.raises(PermissionError,match="verification"):
         service.book_many(101,501,14,{"Research Day":"12:30"})
 
 
-def test_same_player_no_duplicate_booking_after_claim(config):
+def test_same_player_no_duplicate_booking_after_claim(config,monkeypatch):
+    monkeypatch.setattr(service.PermissionManager,"can_access_alliance",lambda *a: True)
+    service.manage_link(14,501,101,999)
     service.book_many(101,501,14,{"Research Day":"12:30"})
     service.book_many(101,501,14,{"Research Day":"13:00"})
     assert read(config,"SELECT COUNT(*) FROM appointments WHERE fid=?",14)==[(1,)]
 
 
-def test_member_menu_accepts_roster_id_without_registration(config):
+def test_member_menu_accepts_verified_roster_id(config,monkeypatch):
+    monkeypatch.setattr(service.PermissionManager,"can_access_alliance",lambda *a: True)
+    service.manage_link(14,501,101,999)
     import asyncio
     from types import SimpleNamespace
     sent=[]
@@ -237,10 +237,12 @@ def test_member_menu_unknown_fid_is_rejected(config):
     assert sent and "not found" in sent[0][0][0]
 
 
-def test_designated_minister_server_can_look_up_other_alliance_roster(config):
+def test_designated_minister_server_can_look_up_other_alliance_roster(config,monkeypatch):
+    monkeypatch.setattr(service.PermissionManager,"can_access_alliance",lambda *a: True)
     with sqlite3.connect(config) as db:
         db.execute("CREATE TABLE reference(context TEXT PRIMARY KEY,context_id INTEGER)")
         db.execute("INSERT INTO reference VALUES('minister guild id',501)")
+    service.manage_link(15,501,101,999)
     member=service.lookup_for_member(15,501,101)
     assert member["name"]=="Other Server"
     assert member["alliance_name"]=="OTHER"
@@ -248,13 +250,33 @@ def test_designated_minister_server_can_look_up_other_alliance_roster(config):
     assert read(config,"SELECT time FROM appointments WHERE fid=?",15)==[("17:00",)]
 
 
-def test_returning_member_can_resume_claimed_fid_without_retyping(config):
+def test_returning_member_can_resume_claimed_fid_without_retyping(config,monkeypatch):
+    monkeypatch.setattr(service.PermissionManager,"can_access_alliance",lambda *a: True)
+    service.manage_link(14,501,101,999)
     service.book_many(101,501,14,{"Research Day":"13:00"})
     known=service.known_player_ids(101,501)
     assert 14 in {m["fid"] for m in known}
     assert 12 not in {m["fid"] for m in known}
 
 
-def test_member_cannot_see_other_accounts_claimed_characters(config):
+def test_member_cannot_see_other_accounts_claimed_characters(config,monkeypatch):
+    monkeypatch.setattr(service.PermissionManager,"can_access_alliance",lambda *a: True)
+    service.manage_link(14,501,101,999)
     service.book_many(101,501,14,{"Research Day":"13:00"})
     assert 14 not in {m["fid"] for m in service.known_player_ids(102,501)}
+
+
+def test_unlink_and_relink_preserve_admin_booking(config,monkeypatch):
+    monkeypatch.setattr(service.PermissionManager,"can_access_alliance",lambda *a: True)
+    with sqlite3.connect(config) as db:
+        db.execute("INSERT INTO appointments VALUES(14,'Research Day','12:30',2)")
+    assert service.request_link(14,501,101) is False
+    service.manage_link(14,501,101,999)
+    assert 14 in {m["fid"] for m in service.known_player_ids(101,501)}
+    service.manage_link(14,501,None,999)
+    assert 14 not in {m["fid"] for m in service.known_player_ids(101,501)}
+    with pytest.raises(PermissionError):
+        service.book_many(101,501,14,{"Research Day":"13:00"})
+    service.manage_link(14,501,102,999)
+    assert read(config,"SELECT time FROM appointments WHERE fid=14")==[("12:30",)]
+    assert 14 in {m["fid"] for m in service.known_player_ids(102,501)}
