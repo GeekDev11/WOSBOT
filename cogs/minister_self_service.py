@@ -268,55 +268,44 @@ def known_player_ids(discord_id,guild_id):
 
 
 def transfer_claim(fid, guild_id, new_discord_id, admin_id):
-    """Explicit audited correction of an incorrectly claimed roster FID."""
-    member=roster_member(fid,guild_id)
-    if member is None:
-        raise ValueError("Player does not belong to an alliance registered in this server.")
-    if member["linked_discord"] not in (None,new_discord_id):
-        raise PermissionError(
-            "This roster record is linked to a different Discord account. "
-            "Correct that existing link using the admin account tools first."
-        )
+    """Compatibility entry point for explicit administrator account changes."""
+    return manage_link(fid,guild_id,new_discord_id,admin_id)
+
+
+def account_records(guild_id,admin_id,status):
+    """Return only roster players the administrator may manage."""
+    with closing(sqlite3.connect(USERS_DB,timeout=30)) as users:
+        ids=[int(row[0]) for row in users.execute("SELECT fid FROM users")]
     with closing(connect()) as db:
         migrate(db)
-        db.execute("BEGIN IMMEDIATE")
-        old=db.execute("SELECT discord_id FROM minister_player_claims WHERE fid=?",
-                       (fid,)).fetchone()
-        old_id=int(old["discord_id"]) if old else None
-        if old_id is None:
-            owner=db.execute("SELECT discord_id FROM minister_booking_owners "
-                             "WHERE fid=? LIMIT 1",(fid,)).fetchone()
-            old_id=int(owner["discord_id"]) if owner else None
-        db.execute(
-            "INSERT INTO minister_player_claims "
-            "(fid,guild_id,discord_id,claimed_at,claim_source) VALUES(?,?,?,?,?) "
-            "ON CONFLICT(fid) DO UPDATE SET guild_id=excluded.guild_id,"
-            "discord_id=excluded.discord_id,claimed_at=excluded.claimed_at,"
-            "claim_source=excluded.claim_source",
-            (fid,guild_id,new_discord_id,datetime.now(UTC).isoformat(),"admin_transfer")
-        )
-        # A previous approval cannot block the reassigned legitimate owner.
-        db.execute("DELETE FROM minister_player_approvals WHERE fid=?",(fid,))
-        db.execute(
-            "UPDATE minister_booking_owners SET discord_id=? WHERE fid=?",
-            (new_discord_id,fid)
-        )
-        db.execute(
-            "INSERT INTO minister_booking_owners(fid,appointment_type,discord_id) "
-            "SELECT a.fid,a.appointment_type,? FROM appointments a WHERE a.fid=? "
-            "AND NOT EXISTS(SELECT 1 FROM minister_booking_owners o WHERE "
-            "o.fid=a.fid AND o.appointment_type=a.appointment_type)",
-            (new_discord_id,fid)
-        )
-        db.execute(
-            "INSERT INTO minister_claim_audit "
-            "(fid,guild_id,old_discord_id,new_discord_id,changed_by,changed_at,reason) "
-            "VALUES(?,?,?,?,?,?,?)",
-            (fid,guild_id,old_id,new_discord_id,admin_id,
-             datetime.now(UTC).isoformat(),"Administrator corrected minister FID claim")
-        )
+        pending=db.execute("SELECT fid,discord_id FROM minister_pending_links WHERE guild_id=? ORDER BY requested_at",(guild_id,)).fetchall()
+        requests={}
+        for row in pending:
+            requests.setdefault(int(row["fid"]),[]).append(int(row["discord_id"]))
+        records=[]
+        for fid in ids:
+            member=roster_member(fid,guild_id)
+            if not member or not PermissionManager.can_access_alliance(admin_id,guild_id,member["alliance_id"]):
+                continue
+            recipient=verified_recipient(db,member,guild_id)
+            if status=="pending":
+                records.extend((member,uid) for uid in requests.get(fid,[]))
+            elif status=="linked" and recipient is not None:
+                records.append((member,recipient))
+            elif status=="unlinked" and recipient is None:
+                records.append((member,None))
+        return records
+
+
+def reject_link(fid,guild_id,discord_id,admin_id):
+    member=roster_member(fid,guild_id)
+    if not member or not PermissionManager.can_access_alliance(admin_id,guild_id,member["alliance_id"]):
+        raise PermissionError("You cannot manage this player.")
+    with closing(connect()) as db:
+        migrate(db)
+        db.execute("DELETE FROM minister_pending_links WHERE fid=? AND guild_id=? AND discord_id=?",(fid,guild_id,discord_id))
         db.commit()
-    return old_id
+
 
 
 def book_many(discord_id, guild_id, fid, selections):
@@ -930,7 +919,8 @@ class MinisterSelfService(commands.Cog):
             if not channel.permissions_for(member).view_channel: continue
             # Recheck after network access to avoid notifying a revoked link.
             with closing(connect()) as db:
-                if verified_recipient(db,roster_member(fid,guild.id) or roster,guild.id)!=user_id: continue
+                current_roster=roster_member(fid,guild.id)
+                if current_roster is None or verified_recipient(db,current_roster,guild.id)!=user_id: continue
                 if not db.execute("SELECT 1 FROM appointments WHERE fid=? AND appointment_type=? AND time=?",(fid,typ,time)).fetchone(): continue
             message=(f"<@{user_id}> Your **{typ}** minister appointment "
                      +("starts in **5 minutes**!" if lead==5 else "starts **now**!")
