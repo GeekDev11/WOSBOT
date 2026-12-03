@@ -425,13 +425,24 @@ class StateScoutView(discord.ui.View):
         if entries is None:
             await interaction.response.send_message("No ranking loaded.", ephemeral=True)
             return
-        embed = scout_embed(self.state_id, self.board, entries)
-        png = None
+        if getattr(self, "_sharing", False):
+            await interaction.response.send_message("A report is already being prepared.", ephemeral=True)
+            return
+        self._sharing = True
         try:
-            png = await asyncio.to_thread(scout_png, scout_label(self.board), self.state_id, entries, "Recorded snapshot · Not live")
+            await interaction.response.defer(ephemeral=private, thinking=True)
+            embed = scout_embed(self.state_id, self.board, entries)
+            png = None
+            try:
+                png = await asyncio.to_thread(scout_png, scout_label(self.board), self.state_id, entries, "Recorded snapshot · Not live")
+            except Exception:
+                logger.exception("State Scout share rendering failed")
+            await deliver(interaction, embed, png, private=private)
         except Exception:
-            logger.exception("State Scout share rendering failed")
-        await deliver(interaction, embed, png, private=private)
+            logger.exception("Report delivery failed")
+            await interaction.followup.send("Could not prepare the report. Please try again.", ephemeral=True)
+        finally:
+            self._sharing = False
 
     async def share_current(self, interaction):
         await self._share(interaction, False)
