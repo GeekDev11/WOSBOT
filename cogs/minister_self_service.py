@@ -498,7 +498,8 @@ class BookingWizard(discord.ui.View):
             back=discord.ui.Button(label="Back",style=discord.ButtonStyle.secondary,row=3)
             async def back_home(inter):
                 cog=self.bot.get_cog("MinisterSelfService")
-                await inter.response.edit_message(embed=discord.Embed(title="Minister Appointments"),view=MinisterIDStart(cog,self.user_id,self.guild_id))
+                known=await asyncio.to_thread(known_player_ids,self.user_id,self.guild_id)
+                await inter.response.edit_message(content=None,embed=discord.Embed(title="Minister Appointments"),view=MinisterIDStart(cog,self.user_id,self.guild_id,known))
             back.callback=back_home
             self.add_item(back)
             with closing(connect()) as db:
@@ -646,18 +647,22 @@ class MinisterIDStart(discord.ui.View):
         self.user_id=user_id
         self.guild_id=guild_id
         self.known=known or []
-        select=discord.ui.Select(placeholder="Select an option",options=[
-            discord.SelectOption(label="Link Account",value="link"),
+        options=[
             discord.SelectOption(label="Reserve an Appointment",value="reserve"),
             discord.SelectOption(label="My Reservations",value="view"),
-        ])
+        ] if self.known else [discord.SelectOption(label="Verify Player ID",value="link")]
+        select=discord.ui.Select(placeholder="Select an option",options=options)
         async def choose(inter):
             if select.values[0]=="link":
-                await inter.response.send_modal(MinisterIDModal(cog,user_id,guild_id))
+                known=await asyncio.to_thread(known_player_ids,user_id,guild_id)
+                if known:
+                    await inter.response.edit_message(embed=discord.Embed(title="Minister Appointments"),view=MinisterIDStart(cog,user_id,guild_id,known))
+                else:
+                    await inter.response.send_modal(MinisterIDModal(cog,user_id,guild_id))
                 return
             known=await asyncio.to_thread(known_player_ids,user_id,guild_id)
             if not known:
-                await inter.response.send_message("Link and verify your account first.",ephemeral=True)
+                await inter.response.edit_message(embed=discord.Embed(title="Minister Appointments",description="Verify your player ID first."),view=MinisterIDStart(cog,user_id,guild_id))
                 return
             action=select.values[0]
             if len(known)==1:
@@ -748,7 +753,9 @@ class MinisterSelfService(commands.Cog):
             msg="Account already verified." if linked else "Verification requested. An administrator must approve your account."
         except (ValueError,PermissionError,sqlite3.Error) as err:
             msg=str(err)
-        await interaction.edit_original_response(content=msg)
+        known=await asyncio.to_thread(known_player_ids,interaction.user.id,interaction.guild_id)
+        await interaction.edit_original_response(content=None,embed=discord.Embed(title="Minister Appointments",description=msg),
+            view=MinisterIDStart(self,interaction.user.id,interaction.guild_id,known))
 
     async def open_verified(self,interaction,fid,action):
         try:
@@ -770,7 +777,7 @@ class MinisterSelfService(commands.Cog):
     async def minister(self,interaction:discord.Interaction):
         await interaction.response.defer(ephemeral=True,thinking=True)
         known=await asyncio.to_thread(known_player_ids,interaction.user.id,interaction.guild_id)
-        embed=discord.Embed(title="Minister Appointments",description="Account verified" if known else "Account not linked")
+        embed=discord.Embed(title="Minister Appointments",description=None if known else "Verify your player ID once to access reservations.")
         await interaction.edit_original_response(embed=embed,view=MinisterIDStart(self,interaction.user.id,interaction.guild_id,known))
 
     async def minister_event_set(self,interaction:discord.Interaction,appointment_type:str,date_utc:str,enabled:bool):
