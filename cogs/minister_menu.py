@@ -572,22 +572,103 @@ class MinisterReminderView(discord.ui.View):
         await self.cog.show_channel_setup_menu(interaction)
 
 
-class MinisterOwnershipModal(discord.ui.Modal, title="Manage Player Ownership"):
+class MinisterOwnershipModal(discord.ui.Modal, title="Manage Account Link"):
     fid = discord.ui.TextInput(label="Player ID", max_length=20)
-    owner = discord.ui.TextInput(label="New Discord user ID", max_length=20)
+    owner = discord.ui.TextInput(label="Discord user ID (blank to unlink)", max_length=20, required=False)
 
     async def on_submit(self, interaction):
-        from .minister_self_service import roster_member, transfer_claim
+        from .minister_self_service import manage_link
+        await interaction.response.defer(ephemeral=True, thinking=True)
         try:
-            fid, owner = int(str(self.fid.value)), int(str(self.owner.value))
-            member = await interaction.guild.fetch_member(owner)
-            roster = await asyncio.to_thread(roster_member, fid, interaction.guild_id)
-            if not roster or not PermissionManager.can_access_alliance(interaction.user.id, interaction.guild_id, roster["alliance_id"]):
-                raise PermissionError("You cannot manage this player.")
-            await asyncio.to_thread(transfer_claim, fid, interaction.guild_id, member.id, interaction.user.id)
+            fid = int(str(self.fid.value))
+            raw = str(self.owner.value).strip()
+            member = await interaction.guild.fetch_member(int(raw)) if raw else None
+            await asyncio.to_thread(manage_link, fid, interaction.guild_id, member.id if member else None, interaction.user.id)
         except (ValueError, PermissionError, sqlite3.Error, discord.HTTPException) as err:
-            return await interaction.response.send_message(str(err), ephemeral=True)
-        await interaction.response.send_message("Player ownership updated.", ephemeral=True)
+            return await interaction.edit_original_response(content=str(err))
+        await interaction.edit_original_response(content="Account link updated. Reservations are unchanged.")
+
+
+class MinisterAccountView(discord.ui.View):
+    def __init__(self,cog,requester):
+        super().__init__(timeout=menu_timeout())
+        self.cog,self.requester=cog,requester
+
+    async def interaction_check(self,interaction):
+        if interaction.user.id==self.requester and await self.cog.is_admin(interaction.user.id):
+            return True
+        await interaction.response.send_message("Admin access required.",ephemeral=True)
+        return False
+
+    async def show_records(self,interaction,status,page=0):
+        from .minister_self_service import account_records,manage_link,reject_link
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        records=await asyncio.to_thread(account_records,interaction.guild_id,interaction.user.id,status)
+        page=max(0,min(page,max(0,(len(records)-1)//20)))
+        chunk=records[page*20:(page+1)*20]
+        view=MinisterAccountView(self.cog,self.requester)
+        view.clear_items()
+        lines=[f"{m['name']} · {m['fid']}"+(f" · <@{uid}>" if uid else "") for m,uid in chunk]
+        if status=="pending" and chunk:
+            select=discord.ui.Select(placeholder="Select verification request",options=[discord.SelectOption(label=m["name"][:80],description=f"{m['fid']} · {uid}",value=f"{m['fid']}:{uid}") for m,uid in chunk])
+            async def choose(inter):
+                fid,uid=map(int,select.values[0].split(":"))
+                confirm=MinisterAccountView(self.cog,self.requester)
+                confirm.clear_items()
+                for label,approved in (("Approve",True),("Reject",False)):
+                    button=discord.ui.Button(label=label,style=discord.ButtonStyle.success if approved else discord.ButtonStyle.danger)
+                    async def apply(click,approved=approved):
+                        await click.response.defer()
+                        try:
+                            current=await asyncio.to_thread(account_records,click.guild_id,click.user.id,"pending")
+                            if not any(m["fid"]==fid and u==uid for m,u in current):
+                                raise ValueError("Request is no longer pending.")
+                            if approved:
+                                await click.guild.fetch_member(uid)
+                                await asyncio.to_thread(manage_link,fid,click.guild_id,uid,click.user.id)
+                            else:
+                                await asyncio.to_thread(reject_link,fid,click.guild_id,uid,click.user.id)
+                            await self.show_records(click,"pending",page)
+                        except (ValueError,PermissionError,sqlite3.Error,discord.HTTPException) as err:
+                            await click.followup.send(str(err),ephemeral=True)
+                    button.callback=apply
+                    confirm.add_item(button)
+                await inter.response.edit_message(embed=discord.Embed(title="Verify account",description=f"Chief ID: {fid}\nDiscord: <@{uid}>"),view=confirm)
+            select.callback=choose
+            view.add_item(select)
+        for label,offset in (("Previous",-1),("Next",1)):
+            button=discord.ui.Button(label=label,disabled=page+offset<0 or (page+offset)*20>=len(records))
+            async def turn(inter,offset=offset):
+                await self.show_records(inter,status,page+offset)
+            button.callback=turn
+            view.add_item(button)
+        back=discord.ui.Button(label="Back")
+        async def go(inter):
+            await inter.response.edit_message(embed=discord.Embed(title="Account Management"),view=MinisterAccountView(self.cog,self.requester))
+        back.callback=go
+        view.add_item(back)
+        await interaction.edit_original_response(embed=discord.Embed(title=f"{status.title()} Accounts · {len(records)}",description="\n".join(lines) or "No records."),view=view)
+
+    @discord.ui.button(label="Linked Accounts")
+    async def linked(self,interaction,button):
+        await self.show_records(interaction,"linked")
+
+    @discord.ui.button(label="Unlinked Players")
+    async def unlinked(self,interaction,button):
+        await self.show_records(interaction,"unlinked")
+
+    @discord.ui.button(label="Pending Verification")
+    async def pending(self,interaction,button):
+        await self.show_records(interaction,"pending")
+
+    @discord.ui.button(label="Link / Modify / Unlink")
+    async def manage(self,interaction,button):
+        await interaction.response.send_modal(MinisterOwnershipModal())
+
+    @discord.ui.button(label="Back",row=1)
+    async def back(self,interaction,button):
+        await self.cog.show_settings_menu(interaction)
 
 
 class MinisterSettingsView(discord.ui.View):
@@ -606,11 +687,11 @@ class MinisterSettingsView(discord.ui.View):
                 ]:
                     child.disabled = True
 
-    @discord.ui.button(label="Manage Player Ownership", style=discord.ButtonStyle.secondary, row=0)
+    @discord.ui.button(label="Account Management", style=discord.ButtonStyle.secondary, row=0)
     async def ownership(self, interaction, button):
         if not await self.cog.is_admin(interaction.user.id):
             return await interaction.response.send_message("Admin access required.", ephemeral=True)
-        await interaction.response.send_modal(MinisterOwnershipModal())
+        await safe_edit_message(interaction, embed=discord.Embed(title="Account Management"), view=MinisterAccountView(self.cog,interaction.user.id))
 
     @discord.ui.button(label="Update Names", style=discord.ButtonStyle.secondary, emoji=f"{theme.editListIcon}", row=1)
     async def update_names(self, interaction: discord.Interaction, button: discord.ui.Button):
