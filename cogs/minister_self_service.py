@@ -79,6 +79,14 @@ def migrate(db):
         delivered_at TEXT NOT NULL,
         PRIMARY KEY(appointment_type,event_date,fid,booking_time,lead_minutes)
     )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS minister_account_overrides (
+        fid INTEGER PRIMARY KEY, guild_id INTEGER NOT NULL,
+        discord_id INTEGER, changed_by INTEGER NOT NULL, changed_at TEXT NOT NULL
+    )""")
+    db.execute("""CREATE TABLE IF NOT EXISTS minister_pending_links (
+        fid INTEGER NOT NULL, guild_id INTEGER NOT NULL, discord_id INTEGER NOT NULL,
+        requested_at TEXT NOT NULL, PRIMARY KEY(fid,guild_id,discord_id)
+    )""")
     # Detect legacy double-booked slots before enabling new reservations.
     duplicate=db.execute("SELECT 1 FROM appointments GROUP BY appointment_type,time "
                          "HAVING COUNT(*)>1 LIMIT 1").fetchone()
@@ -158,28 +166,66 @@ def roster_member(fid, guild_id):
             "linked_discord":int(row[3]) if row[3] is not None else None}
 
 
-def check_claim(db, member, discord_id, guild_id):
-    """Prevent overwriting linked, approved, claimed or booked identities."""
+def verified_recipient(db, member, guild_id):
+    """Resolve current identity, never a booking creator or stale booking owner."""
     fid=member["fid"]
-    if member["linked_discord"] not in (None,discord_id):
-        raise PermissionError("This ID is linked to another Discord account. Contact an admin.")
-    claim=db.execute(
-        "SELECT discord_id,guild_id FROM minister_player_claims WHERE fid=?",(fid,)
-    ).fetchone()
-    if claim and (int(claim["discord_id"])!=discord_id or int(claim["guild_id"])!=guild_id):
-        raise PermissionError("This player ID is already claimed by another Discord account. Ask an admin to resolve it.")
-    approved=db.execute(
-        "SELECT discord_id,guild_id FROM minister_player_approvals WHERE fid=?",(fid,)
-    ).fetchone()
-    if approved and (int(approved["discord_id"])!=discord_id or int(approved["guild_id"])!=guild_id):
-        raise PermissionError("This ID has a previous administrator-approved Discord owner. Contact an admin.")
-    owners=db.execute(
-        "SELECT DISTINCT o.discord_id FROM minister_booking_owners o "
-        "JOIN appointments a ON a.fid=o.fid AND a.appointment_type=o.appointment_type "
-        "WHERE a.fid=?",(fid,)
-    ).fetchall()
-    if any(int(owner["discord_id"])!=discord_id for owner in owners):
-        raise PermissionError("Existing minister bookings are owned by another Discord account.")
+    override=db.execute("SELECT guild_id,discord_id FROM minister_account_overrides WHERE fid=?",(fid,)).fetchone()
+    if override:
+        return int(override["discord_id"]) if override["discord_id"] is not None and int(override["guild_id"])==guild_id else None
+    approved=db.execute("SELECT discord_id,guild_id FROM minister_player_approvals WHERE fid=?",(fid,)).fetchone()
+    if approved and int(approved["guild_id"])==guild_id:
+        return int(approved["discord_id"])
+    if member["linked_discord"] is not None:
+        return int(member["linked_discord"])
+    claim=db.execute("SELECT discord_id,guild_id,claim_source FROM minister_player_claims WHERE fid=?",(fid,)).fetchone()
+    if claim and int(claim["guild_id"])==guild_id and claim["claim_source"] in ("roster_link","admin_transfer","admin_verified"):
+        return int(claim["discord_id"])
+    return None
+
+
+def check_claim(db, member, discord_id, guild_id):
+    if verified_recipient(db,member,guild_id)!=discord_id:
+        raise PermissionError("Link your player account and obtain administrator verification first.")
+
+
+def request_link(fid,guild_id,discord_id):
+    member=roster_member(fid,guild_id)
+    if member is None:
+        raise ValueError("Player ID not found in the registered alliance roster.")
+    with closing(connect()) as db:
+        migrate(db)
+        db.execute("BEGIN IMMEDIATE")
+        current=verified_recipient(db,member,guild_id)
+        if current==discord_id:
+            return True
+        if current is not None:
+            raise PermissionError("This player is linked to another Discord account.")
+        db.execute("INSERT OR IGNORE INTO minister_pending_links VALUES(?,?,?,?)",
+                   (fid,guild_id,discord_id,datetime.now(UTC).isoformat()))
+        db.commit()
+    return False
+
+
+def manage_link(fid,guild_id,discord_id,admin_id):
+    member=roster_member(fid,guild_id)
+    if member is None:
+        raise ValueError("Player not found in the registered alliance roster.")
+    if not PermissionManager.can_access_alliance(admin_id,guild_id,member["alliance_id"]):
+        raise PermissionError("You cannot manage this alliance.")
+    with closing(connect()) as db:
+        migrate(db)
+        db.execute("BEGIN IMMEDIATE")
+        old=verified_recipient(db,member,guild_id)
+        db.execute("INSERT INTO minister_account_overrides VALUES(?,?,?,?,?) ON CONFLICT(fid) DO UPDATE SET guild_id=excluded.guild_id,discord_id=excluded.discord_id,changed_by=excluded.changed_by,changed_at=excluded.changed_at",
+                   (fid,guild_id,discord_id,admin_id,datetime.now(UTC).isoformat()))
+        db.execute("DELETE FROM minister_pending_links WHERE fid=?",(fid,))
+        db.execute("DELETE FROM minister_player_claims WHERE fid=?",(fid,))
+        db.execute("DELETE FROM minister_player_approvals WHERE fid=?",(fid,))
+        db.execute("DELETE FROM minister_booking_owners WHERE fid=?",(fid,))
+        db.execute("INSERT INTO minister_claim_audit (fid,guild_id,old_discord_id,new_discord_id,changed_by,changed_at,reason) VALUES(?,?,?,?,?,?,?)",
+                   (fid,guild_id,old,discord_id or 0,admin_id,datetime.now(UTC).isoformat(),"Minister account linked" if discord_id else "Minister account unlinked"))
+        db.commit()
+    return old
 
 
 def lookup_for_member(fid, guild_id, discord_id):
@@ -204,8 +250,11 @@ def known_player_ids(discord_id,guild_id):
         linked={int(r[0]) for r in db.execute(
             "SELECT fid FROM users WHERE discord_id=?",(discord_id,)
         ).fetchall()}
+    with closing(connect()) as db:
+        overrides={int(r[0]) for r in db.execute("SELECT fid FROM minister_account_overrides WHERE discord_id=? AND guild_id=?",(discord_id,guild_id))}
+        approvals={int(r[0]) for r in db.execute("SELECT fid FROM minister_player_approvals WHERE discord_id=? AND guild_id=?",(discord_id,guild_id))}
     known=[]
-    for fid in sorted(claimed|linked):
+    for fid in sorted(claimed|linked|overrides|approvals):
         member=roster_member(fid,guild_id)
         if member is None:
             continue
@@ -328,23 +377,6 @@ def book_many(discord_id, guild_id, fid, selections):
                 (fid,typ)
             ).fetchone()
             previous[typ]=current["time"] if current else None
-            if current:
-                owner = db.execute(
-                    "SELECT discord_id FROM minister_booking_owners WHERE fid=? AND appointment_type=?",
-                    (fid,typ)
-                ).fetchone()
-                if owner is not None and int(owner["discord_id"]) != discord_id:
-                    raise PermissionError(f"{typ} belongs to a different Discord member.")
-                # Never let an unverified first-claimer move someone else's
-                # legacy administrator-created reservation.
-                if (owner is None and member["linked_discord"] != discord_id
-                        and db.execute(
-                            "SELECT 1 FROM minister_player_approvals "
-                            "WHERE fid=? AND discord_id=? AND guild_id=?",
-                            (fid,discord_id,guild_id)
-                        ).fetchone() is None):
-                    raise PermissionError(
-                        "This older administrator-created booking needs an admin to confirm its owner before it can be moved.")
         for first,first_time in selections.items():
             for second,second_time in selections.items():
                 if first<second and events[first]==events[second] and first_time==second_time:
@@ -372,28 +404,8 @@ def book_many(discord_id, guild_id, fid, selections):
 
 
 def snapshot_owner(fid, appointment_type):
-    """Capture the associated Discord user for a legacy admin booking.
-
-    Does not infer ownership later from changes to the player's registration.
-    A player without a Discord link cannot be individually tagged.
-    """
-    with closing(sqlite3.connect(USERS_DB,timeout=30)) as db:
-        row=db.execute("SELECT discord_id FROM users WHERE fid=?",(fid,)).fetchone()
-    recipient=int(row[0]) if row and row[0] is not None else None
-    if recipient is None:
-        with closing(connect()) as db:
-            claim=db.execute("SELECT discord_id FROM minister_player_claims WHERE fid=?",(fid,)).fetchone()
-        recipient=int(claim["discord_id"]) if claim else None
-    if recipient is None:
-        return False
-    with closing(connect()) as db:
-        migrate(db)
-        db.execute("INSERT INTO minister_booking_owners(fid,appointment_type,discord_id) "
-                   "VALUES(?,?,?) ON CONFLICT(fid,appointment_type) "
-                   "DO UPDATE SET discord_id=excluded.discord_id",
-                   (fid,appointment_type,recipient))
-        db.commit()
-    return True
+    """Legacy admin booking hook. Reservations never establish identity."""
+    return False
 
 
 class TypePicker(discord.ui.Select):
@@ -850,8 +862,7 @@ class MinisterSelfService(commands.Cog):
             migrate(db)
             for typ,day in db.execute("SELECT appointment_type,event_date FROM minister_event_dates"):
                 rows=db.execute(
-                    "SELECT a.fid,a.time,o.discord_id FROM appointments a "
-                    "JOIN minister_booking_owners o ON o.fid=a.fid AND o.appointment_type=a.appointment_type "
+                    "SELECT a.fid,a.time FROM appointments a "
                     "WHERE a.appointment_type=?",(typ,)).fetchall()
                 for r in rows:
                     start=datetime.fromisoformat(day+"T"+r["time"]+"+00:00")
@@ -864,27 +875,32 @@ class MinisterSelfService(commands.Cog):
                                       "appointment_type=? AND event_date=? AND fid=? AND booking_time=? AND lead_minutes=?",
                                       key).fetchone():
                             continue
-                        pending.append((key,r["discord_id"]))
-        for (typ,day,fid,time,lead),user_id in pending:
-            # Re-check exact booking and linked recipient before sending.
-            with closing(connect()) as db:
-                row=db.execute("SELECT 1 FROM appointments a JOIN minister_booking_owners o "
-                               "ON o.fid=a.fid AND o.appointment_type=a.appointment_type "
-                               "WHERE a.fid=? AND a.appointment_type=? AND a.time=? AND o.discord_id=?",
-                               (fid,typ,time,user_id)).fetchone()
-            if not row: continue
+                        pending.append(key)
+        for typ,day,fid,time,lead in pending:
             schedule=self.bot.get_cog("MinisterSchedule")
             if not schedule: continue
             guild=await schedule.get_log_guild(None)
             if guild is None: continue
+            roster=roster_member(fid,guild.id)
+            if roster is None: continue
             with closing(connect()) as db:
-                delivery=db.execute(
-                    "SELECT channel_id FROM minister_reminder_channels WHERE guild_id=?",
-                    (guild.id,)
-                ).fetchone()
-            if delivery is None: continue
+                row=db.execute("SELECT 1 FROM appointments WHERE fid=? AND appointment_type=? AND time=?",(fid,typ,time)).fetchone()
+                user_id=verified_recipient(db,roster,guild.id)
+                delivery=db.execute("SELECT channel_id FROM minister_reminder_channels WHERE guild_id=?",(guild.id,)).fetchone()
+            if not row or not user_id or delivery is None: continue
             channel=guild.get_channel(delivery["channel_id"])
             if channel is None: continue
+            member=guild.get_member(user_id)
+            if member is None:
+                try:
+                    member=await guild.fetch_member(user_id)
+                except discord.HTTPException:
+                    continue
+            if not channel.permissions_for(member).view_channel: continue
+            # Recheck after network access to avoid notifying a revoked link.
+            with closing(connect()) as db:
+                if verified_recipient(db,roster_member(fid,guild.id) or roster,guild.id)!=user_id: continue
+                if not db.execute("SELECT 1 FROM appointments WHERE fid=? AND appointment_type=? AND time=?",(fid,typ,time)).fetchone(): continue
             message=(f"<@{user_id}> Your **{typ}** minister appointment "
                      +("starts in **5 minutes**!" if lead==5 else "starts **now**!")
                      +f"\nDate: {day} · Time: {time} UTC")
