@@ -447,12 +447,23 @@ class StateComparisonCategoryView(discord.ui.View):
         if not self.rows:
             await interaction.response.send_message("No comparison loaded.", ephemeral=True)
             return
-        # Share/export the complete result, not just the currently visible page.
-        title = scout_label(self.board) if self.mode == "Rankings" else self.mode
-        note = self.footer if self.mode == "SvS Scores" else (self.last_embed.description or "").replace("\n", " · ")
-        png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, self.rows, note,
-                                      full_scores=self.mode == "SvS Scores")
-        await cards.deliver(interaction, self.last_embed, png, private=private)
+        if getattr(self, "_sharing", False):
+            await interaction.response.send_message("A report is already being prepared.", ephemeral=True)
+            return
+        self._sharing = True
+        try:
+            await interaction.response.defer(ephemeral=private, thinking=True)
+            # Share/export the complete result, not just the currently visible page.
+            title = scout_label(self.board) if self.mode == "Rankings" else self.mode
+            note = self.footer if self.mode == "SvS Scores" else (self.last_embed.description or "").replace("\n", " · ")
+            png = await asyncio.to_thread(cards.card_png, title, self.first, self.second, self.rows, note,
+                                          full_scores=self.mode == "SvS Scores")
+            await cards.deliver(interaction, self.last_embed, png, private=private)
+        except Exception:
+            logger.exception("Report delivery failed")
+            await interaction.followup.send("Could not prepare the report. Please try again.", ephemeral=True)
+        finally:
+            self._sharing = False
 
     @discord.ui.button(label="Share", style=discord.ButtonStyle.primary, row=3)
     async def share(self, interaction, button):
