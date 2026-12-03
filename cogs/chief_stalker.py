@@ -279,8 +279,20 @@ def report_subtitle(payload, chief_id):
     return short(basic_fields(payload).get("name"), f"Chief {chief_id}", 120)
 
 
-async def send_report_pages(interaction, pages, prefix):
+async def send_report_pages(interaction, pages, prefix, inspector=None):
     import io
+    if inspector is not None:
+        files, embeds = [], []
+        for index, png in enumerate(pages, 1):
+            filename = f"{prefix}-{index}.png"
+            embed = discord.Embed()
+            embed.set_image(url=f"attachment://{filename}")
+            embeds.append(embed)
+            files.append(discord.File(io.BytesIO(png), filename=filename))
+        if not files or len(files) > 10:
+            raise ValueError("Invalid number of inspector report pages")
+        await interaction.edit_original_response(content=None, embeds=embeds, attachments=files, view=inspector)
+        return
     for index, png in enumerate(pages, 1):
         filename = f"{prefix}-{index}.png"
         embed = discord.Embed()
@@ -445,15 +457,15 @@ class CheckRefreshView(discord.ui.View):
 
     @discord.ui.button(label="Arena Heroes", style=discord.ButtonStyle.secondary, emoji="⚔️", row=0)
     async def heroes(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.cog.wosheroes.callback(self.cog, interaction, str(self.chief_id))
+        await self.cog.show_heroes(interaction, str(self.chief_id), inspector=self)
 
     @discord.ui.button(label="Chief Gear", style=discord.ButtonStyle.secondary, emoji="🧰", row=0)
     async def gear(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self.cog.wosgear.callback(self.cog, interaction, str(self.chief_id))
+        await self.cog.show_gear(interaction, str(self.chief_id), inspector=self)
 
     @discord.ui.button(label="Detailed", style=discord.ButtonStyle.secondary, row=0)
     async def detailed(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.defer(thinking=True, ephemeral=True)
+        await interaction.response.defer()
         payload, error = await self.cog.get_player(self.chief_id, include=("base", "ranks", "troops"))
         if error:
             await interaction.followup.send(error, ephemeral=True)
@@ -461,15 +473,17 @@ class CheckRefreshView(discord.ui.View):
         from .player_inspector_reports import detailed_pngs
         try:
             pages = await asyncio.to_thread(detailed_pngs, payload, report_subtitle(payload, self.chief_id))
-            await send_report_pages(interaction, pages, "detailed")
+            await send_report_pages(interaction, pages, "detailed", inspector=self)
         except Exception:
             from .player_inspector_reports import detailed_rows
             rows = detailed_rows(payload)
+            embeds = []
             for start in range(0, max(1, len(rows)), 20):
                 embed = discord.Embed(title="Detailed")
                 for name, value, rank in rows[start:start+20]:
                     embed.add_field(name=name[:256], value=(value + (f" · Rank {rank}" if rank else ""))[:1024] or "—", inline=False)
-                await interaction.followup.send(embed=embed, ephemeral=True)
+                embeds.append(embed)
+            await interaction.edit_original_response(content=None, embeds=embeds, view=self, attachments=[])
 
     @discord.ui.button(label="Refresh", style=discord.ButtonStyle.secondary, emoji="🔄", row=1)
     async def refresh(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -614,7 +628,13 @@ class ChiefStalker(commands.Cog):
     @app_commands.command(name="wosheroes", description="Show a player's reported arena defence heroes")
     @app_commands.describe(chief_id="In-game Chief ID")
     async def wosheroes(self, interaction: discord.Interaction, chief_id: str):
-        await interaction.response.defer(thinking=True, ephemeral=True)
+        await self.show_heroes(interaction, chief_id)
+
+    async def show_heroes(self, interaction, chief_id, inspector=None):
+        if inspector is None:
+            await interaction.response.defer(thinking=True, ephemeral=True)
+        else:
+            await interaction.response.defer()
         if not chief_id.isascii() or not chief_id.isdecimal() or not (1 <= len(chief_id) <= 16):
             await interaction.followup.send("Enter a valid numeric Chief ID.", ephemeral=True)
             return
@@ -637,7 +657,10 @@ class ChiefStalker(commands.Cog):
             fetched = await fetch_icons(images, _profile_avatar)
             png = await asyncio.to_thread(arena_png, heroes[:5], basic_fields(payload).get("name"), fetched)
             if png:
-                await send_report_pages(interaction, [png], "arena-defence")
+                if inspector is None:
+                    await send_report_pages(interaction, [png], "arena-defence")
+                else:
+                    await send_report_pages(interaction, [png], "arena-defence", inspector=inspector)
                 return
         except Exception:
             import logging
@@ -660,12 +683,21 @@ class ChiefStalker(commands.Cog):
             value += f"\nSkills: {skill_text[:180]} · Exclusive weapon: {short(weapon)}\nGear pieces: {equipped}"
             embed.add_field(name=f"{number}. {name}", value=value[:1024], inline=False)
         embed.set_footer(text=f"{freshness(payload)} · Arena defence lineup only")
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        if inspector is None:
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
+            await interaction.edit_original_response(content=None, embed=embed, attachments=[], view=inspector)
 
     @app_commands.command(name="wosgear", description="Show a player's reported chief equipment")
     @app_commands.describe(chief_id="In-game Chief ID")
     async def wosgear(self, interaction: discord.Interaction, chief_id: str):
-        await interaction.response.defer(thinking=True, ephemeral=True)
+        await self.show_gear(interaction, chief_id)
+
+    async def show_gear(self, interaction, chief_id, inspector=None):
+        if inspector is None:
+            await interaction.response.defer(thinking=True, ephemeral=True)
+        else:
+            await interaction.response.defer()
         if not chief_id.isascii() or not chief_id.isdecimal() or not (1 <= len(chief_id) <= 16):
             await interaction.followup.send("Enter a valid numeric Chief ID.", ephemeral=True)
             return
@@ -680,7 +712,10 @@ class ChiefStalker(commands.Cog):
         try:
             from .player_inspector_reports import chief_pngs
             pages = await asyncio.to_thread(chief_pngs, items, report_subtitle(payload, chief_id))
-            await send_report_pages(interaction, pages, "chief-gear")
+            if inspector is None:
+                await send_report_pages(interaction, pages, "chief-gear")
+            else:
+                await send_report_pages(interaction, pages, "chief-gear", inspector=inspector)
             return
         except Exception:
             import logging
@@ -697,7 +732,10 @@ class ChiefStalker(commands.Cog):
         if not items:
             embed.description = "No chief equipment items reported."
         embed.set_footer(text=f"{freshness(payload)} · Last reported equipment")
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        if inspector is None:
+            await interaction.followup.send(embed=embed, ephemeral=True)
+        else:
+            await interaction.edit_original_response(content=None, embed=embed, attachments=[], view=inspector)
 
 
 async def setup(bot):
