@@ -291,11 +291,28 @@ async def send_report_pages(interaction, pages, prefix):
 class CheckRefreshView(discord.ui.View):
     """User-scoped refresh; reuses the existing API client and quota limits."""
 
-    def __init__(self, cog, chief_id, requester_id):
+    def __init__(self, cog, chief_id, requester_id, origin=None):
         super().__init__(timeout=300)
         self.cog = cog
         self.chief_id = chief_id
         self.requester_id = requester_id
+        self.origin = origin
+
+    async def on_timeout(self):
+        if self.origin is not None:
+            try:
+                await self.origin.edit_original_response(view=None)
+            except (discord.HTTPException, discord.NotFound):
+                pass
+
+    @discord.ui.button(label="Close", style=discord.ButtonStyle.secondary, row=1)
+    async def close(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer()
+        try:
+            await interaction.delete_original_response()
+        except discord.HTTPException:
+            await interaction.edit_original_response(view=None)
+        self.stop()
 
     async def interaction_check(self, interaction):
         if interaction.user.id != self.requester_id:
@@ -439,11 +456,11 @@ class ChiefStalker(commands.Cog):
     @app_commands.command(name="check", description="Check a chief's reported activity and profile")
     @app_commands.describe(chief_id="In-game Chief ID")
     async def check(self, interaction: discord.Interaction, chief_id: str):
-        # Preserve the existing public /check result for direct slash commands.
-        await self.show_check(interaction, chief_id)
+        # Keep lookups private, just like Player Inspector.
+        await self.show_check(interaction, chief_id, private=True)
 
     async def show_check(self, interaction: discord.Interaction, chief_id: str,
-                         private: bool = False):
+                         private: bool = True):
         """Shared inspector. Command Center requests remain private."""
         await interaction.response.defer(thinking=True, ephemeral=private)
         if not chief_id.isascii() or not chief_id.isdecimal() or not (1 <= len(chief_id) <= 16):
@@ -467,7 +484,7 @@ class ChiefStalker(commands.Cog):
                 embed.add_field(name="API status", value=error[:1024], inline=False)
                 await interaction.followup.send(
                     embed=embed, ephemeral=private,
-                    view=CheckRefreshView(self, numeric_id, interaction.user.id),
+                    view=CheckRefreshView(self, numeric_id, interaction.user.id, origin=interaction),
                 )
             else:
                 await interaction.followup.send(error, ephemeral=private)
@@ -485,7 +502,7 @@ class ChiefStalker(commands.Cog):
         await interaction.followup.send(
             embed=embed, ephemeral=private,
             **({"file": file} if file else {}),
-            view=CheckRefreshView(self, numeric_id, interaction.user.id),
+            view=CheckRefreshView(self, numeric_id, interaction.user.id, origin=interaction),
         )
 
     @check.autocomplete("chief_id")

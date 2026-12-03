@@ -183,10 +183,10 @@ async def test_check_command_reuses_client_and_shows_refresh(monkeypatch):
         id = 42
     class Response:
         async def defer(self, **kwargs):
-            assert kwargs.get("ephemeral") is not True
+            assert kwargs.get("ephemeral") is True
     class Followup:
         async def send(self, **kwargs):
-            assert kwargs.get("ephemeral") is not True
+            assert kwargs.get("ephemeral") is True
             assert isinstance(kwargs["view"], CheckRefreshView)
             assert kwargs["view"].requester_id == 42
             assert not kwargs["embed"].fields
@@ -411,3 +411,16 @@ def test_profile_image_keeps_reported_data(monkeypatch):
     monkeypatch.setattr(watercolor_cards, "report_table_png", capture)
     assert profile_report_png({"age_seconds": 30180, "player": {"kid": 1501,
         "online": True, "last_active_at": 1794608176}}, 123) == b"verified"
+
+
+@pytest.mark.asyncio
+async def test_check_timeout_removes_controls():
+    from types import SimpleNamespace
+    from cogs.chief_stalker import CheckRefreshView
+    edits = []
+    async def edit(**kwargs):
+        edits.append(kwargs)
+    view = CheckRefreshView(object(), 12345, 7, origin=SimpleNamespace(edit_original_response=edit))
+    await view.on_timeout()
+    assert edits == [{"view": None}]
+    assert "Close" in {button.label for button in view.children}
