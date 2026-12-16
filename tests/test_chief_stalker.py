@@ -364,27 +364,37 @@ async def test_check_autocomplete_reuses_w_without_changing_it():
 
 
 @pytest.mark.asyncio
-async def test_check_player_history_is_private_without_navigation(monkeypatch):
+async def test_check_player_history_edits_existing_private_inspector(monkeypatch):
     from types import SimpleNamespace
     from cogs.chief_stalker import CheckRefreshView
     import cogs.wos_player_history as history
     monkeypatch.setattr(history, "load_history", lambda chief_id: [])
+    deferred = []
+    edited = []
     sent = []
     async def defer(**kwargs):
-        assert kwargs.get("ephemeral") is True
+        deferred.append(kwargs)
     async def send(**kwargs):
         sent.append(kwargs)
+    async def edit_original_response(**kwargs):
+        edited.append(kwargs)
     interaction = SimpleNamespace(
         response=SimpleNamespace(defer=defer),
         followup=SimpleNamespace(send=send),
+        edit_original_response=edit_original_response,
     )
     view = CheckRefreshView(object(), 123456789, 7)
     await view.history.callback(interaction)
-    assert len(sent) == 1
-    assert sent[0]["ephemeral"] is True
-    assert "view" not in sent[0]
-    assert not sent[0]["embed"].fields
-    assert sent[0]["file"].filename == "player-history.png"
+    # Component defer acknowledges the existing private inspector message.
+    # Successful navigation edits that message instead of sending a followup.
+    assert deferred == [{}]
+    assert sent == []
+    assert len(edited) == 1
+    assert edited[0]["view"] is view
+    assert edited[0]["content"] is None
+    assert not edited[0]["embed"].fields
+    assert len(edited[0]["attachments"]) == 1
+    assert edited[0]["attachments"][0].filename == "player-history.png"
 
 
 def test_wosplayer_command_removed_but_check_and_other_wos_commands_remain():
