@@ -4,6 +4,22 @@ A modified, self-hosted Discord bot for **Whiteout Survival**, maintained in [Ge
 
 It includes alliance and member management, player syncing and history, events and reminders, attendance tracking, gift-code tools, and configurable Discord menus.
 
+## Features requiring Frosty
+
+Most WOSBOT features do not require a paid WhiteoutStats subscription. Features that use the WhiteoutStats API require a valid API key; the following implemented features specifically require a key associated with an active **Frosty** subscription.
+
+| Feature | Location | Requirement |
+| --- | --- | --- |
+| Current SvS matchup and opponent | Intelligence → SvS Intelligence | Frosty |
+| Live SvS preparation scores (overall and daily state totals) | Intelligence → SvS Intelligence | Frosty |
+| SvS preparation score comparison | Intelligence → State Comparison → SvS Scores | Frosty |
+
+Standard state scouting, state power comparisons, player profiles and alliance data do not require Frosty. Ordinary bot-managed event schedules, reminders, attendance and minister reservations do not require Frosty either.
+
+Frosty also increases WhiteoutStats API limits from 60 to 360 requests per minute and from 5,000 to 30,000 per day, shared across all keys on the account. This is a capacity benefit, not a requirement for ordinary API features.
+
+See the [WhiteoutStats API documentation](https://api.whiteoutstats.com/#docs) for subscription details. The API also offers Frosty-only state event calendars, global SvS matchup lists and individual/alliance SvS preparation point rankings; these are not listed above as implemented WOSBOT features.
+
 ## Quick start
 
 WOSBOT runs on Python 3.12. The maintained release and default branch is **`modified`**.
