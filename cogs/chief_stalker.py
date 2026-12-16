@@ -349,11 +349,19 @@ class CheckRefreshView(discord.ui.View):
                 ephemeral=True,
             )
             return False
+        if getattr(self, "_pvp_busy", False):
+            await interaction.response.send_message("A comparison is already being prepared.", ephemeral=True)
+            return False
         return True
 
     @discord.ui.button(label="Search Another Player", style=discord.ButtonStyle.primary, row=1)
     async def search(self, interaction, button):
         await interaction.response.send_modal(InspectorSearchModal(self))
+
+    @discord.ui.button(label="Compare Player", style=discord.ButtonStyle.primary, row=1)
+    async def compare(self, interaction, button):
+        from .pvp_view import OpponentModal
+        await interaction.response.send_modal(OpponentModal(self))
 
     @discord.ui.button(label="Share", style=discord.ButtonStyle.primary, row=2)
     async def share(self, interaction, button):
@@ -507,6 +515,7 @@ class CheckRefreshView(discord.ui.View):
         self.chief_id = fid
         await interaction.edit_original_response(content=None, embed=embed, view=self,
                                                  attachments=[file] if file else [])
+        return True
 
 
 class ChiefStalker(commands.Cog):
@@ -740,3 +749,4 @@ class ChiefStalker(commands.Cog):
 
 async def setup(bot):
     await bot.add_cog(ChiefStalker(bot))
+

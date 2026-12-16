@@ -1,0 +1,57 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from cogs.chief_stalker import CheckRefreshView
+from cogs.pvp_view import PvpView, OpponentModal
+from cogs.pvp_reports import INCLUDES
+
+
+@pytest.mark.asyncio
+async def test_compare_button_opens_opponent_modal():
+    view = CheckRefreshView(object(), 123, 7)
+    interaction = SimpleNamespace(response=SimpleNamespace(send_modal=AsyncMock()))
+    await view.compare.callback(interaction)
+    modal = interaction.response.send_modal.await_args.args[0]
+    assert isinstance(modal, OpponentModal)
+    assert modal.first_id == 123
+
+
+@pytest.mark.asyncio
+async def test_load_reuses_api_and_overview_and_hides_private_gear():
+    a = {"player": {"nick_name": "A"}, "chief_gear": {"hidden": True}}
+    b = {"player": {"nick_name": "B"}, "chief_gear": {"hidden": True}}
+    cog = SimpleNamespace(get_player=AsyncMock(side_effect=[(a, None), (b, None)]))
+    view = PvpView(cog, 123, 456, 7)
+    view.render = AsyncMock()
+    interaction = SimpleNamespace(followup=SimpleNamespace(send=AsyncMock()))
+    assert await view.load(interaction)
+    assert view.snapshots == (a, b)
+    assert view.gear not in view.children
+    view.render.assert_awaited_once_with(interaction, "overview")
+    assert [call.args[0] for call in cog.get_player.await_args_list] == [123, 456]
+    assert all(call.kwargs["include"] == INCLUDES for call in cog.get_player.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_refresh_failure_preserves_existing_comparison():
+    a = {"player": {"nick_name": "A"}}
+    b = {"player": {"nick_name": "B"}}
+    cog = SimpleNamespace(get_player=AsyncMock(side_effect=[(a, None), (None, "Quota reached")]))
+    view = PvpView(cog, 123, 456, 7)
+    view.snapshots = (a, b)
+    view.render = AsyncMock()
+    interaction = SimpleNamespace(followup=SimpleNamespace(send=AsyncMock()))
+    assert not await view.load(interaction)
+    assert view.snapshots == (a, b)
+    view.render.assert_not_awaited()
+    interaction.followup.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_comparison_owner_only():
+    view = PvpView(object(), 123, 456, 7)
+    interaction = SimpleNamespace(user=SimpleNamespace(id=8), response=SimpleNamespace(send_message=AsyncMock()))
+    assert not await view.interaction_check(interaction)
+    interaction.response.send_message.assert_awaited_once()

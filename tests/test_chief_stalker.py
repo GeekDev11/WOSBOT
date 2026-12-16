@@ -237,7 +237,7 @@ def test_check_unifies_player_shield_and_original_action_buttons():
     view = CheckRefreshView(object(), 12345, 7)
     labels = {button.label for button in view.children}
     assert {"Stored Profile", "Player History", "Arena Heroes",
-            "Chief Gear", "Refresh"} <= labels
+            "Chief Gear", "Refresh", "Compare Player"} <= labels
     assert len(view.children) <= 25
 
 
@@ -424,3 +424,4 @@ async def test_check_timeout_removes_controls():
     await view.on_timeout()
     assert edits == [{"view": None}]
     assert "Close" in {button.label for button in view.children}
+
