@@ -9,9 +9,39 @@ WOSBOT is a self-hosted Discord bot for Whiteout Survival. Each installation use
 - A bot token from the [Discord Developer Portal](https://discord.com/developers/applications).
 - Persistent storage for the `db/` directory and private configuration.
 
-## 1. Create your Discord bot
+## 1. Create and invite your Discord bot
 
-Create an application in the Developer Portal, open its Bot settings and obtain its token. Keep the token private. Configure the bot's installation/invite settings for your server, including bot and application commands scopes, and grant the permissions required by the features you use. Enable privileged gateway intents if required by the running bot or indicated by its startup errors. Never post your token in Discord, GitHub issues or public logs.
+Complete these steps before choosing a hosting method.
+
+1. Open the [Discord Developer Portal](https://discord.com/developers/applications), sign in and click **New Application**.
+2. Enter your preferred bot name, accept Discord's developer terms and click **Create**.
+3. Open the **Bot** tab, click **Reset Token** and confirm if prompted. Resetting an existing token invalidates the old one.
+4. Click **Copy** and save your token securely. Never share it in screenshots, Discord messages, public logs or GitHub. Reset it immediately if exposed.
+5. Scroll down to **Privileged Gateway Intents**. Enable **Server Members Intent** and **Message Content Intent**, then click **Save Changes**. Presence Intent is optional: the current WOSBOT startup does not explicitly request it. Discord may require approval for privileged intents on larger verified bots.
+6. Open **OAuth2 → URL Generator**, or use **Installation → Guild Install** if your portal uses the newer layout. Select the `bot` and `applications.commands` scopes.
+7. Select the permissions needed by your features, such as viewing channels, sending messages, embedding links, attaching files, reading message history, managing channels and managing roles. For a private server where you own and trust the installation, **Administrator** is an optional broad-permission setup. It grants extensive access and bypasses channel permission restrictions. A complete minimum-permissions configuration has not been verified for every feature.
+8. Copy the generated invite or installation link, open it in your browser, select your server and authorize the bot. You must have permission to add applications to the server. The bot remains offline until you start it on your host.
+
+### Bot token configuration
+
+The `bot_token.txt` file is not included in the GitHub source and is excluded by `.gitignore`. Each user supplies their own token:
+
+- **Hosting secret (recommended):** set the secret environment variable `BOT_TOKEN`.
+- **Manual file:** create a plain text file named exactly `bot_token.txt` beside `main.py`. Paste only your token, without quotes or extra text.
+- **Interactive startup:** if neither is configured, enter the token when prompted. WOSBOT saves a nonempty token to `bot_token.txt`. This method is not suitable for unattended hosting.
+
+Example directory after installation:
+
+```text
+wosbot/
+├── main.py
+├── requirements.txt
+├── bot_token.txt    # Created locally if using the file method
+├── cogs/
+└── db/
+```
+
+The environment variable takes priority over the file. Normal updates preserve the token file. On Wispbyte or other hosted services, configure the secret or create the file before starting. Never upload your private token to GitHub.
 
 ## 2. Install on Linux or a compatible Python host
 
