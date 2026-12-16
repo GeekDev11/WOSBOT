@@ -70,7 +70,17 @@ Wait for the startup log to confirm successful Discord login. Invite the bot to 
 
 Open [GitHub Releases](https://github.com/GeekDev11/WOSBOT/releases), choose the latest stable approved 2.3 release, download its source ZIP and extract it into a new directory. Configure the token, install the requirements and start with `python3 main.py --autoupdate`. Do not use the development branch ZIP as a substitute for an approved release.
 
-### Hosted Python services (including Wispbyte)
+### Hosted Python services
+
+Choose a hosting provider that supports Python 3.12 and persistent storage:
+
+| Hosting provider | Notes |
+| --- | --- |
+| [Wispbyte](https://wispbyte.com/) | Python hosting option. |
+| [Bot-Hosting.net](https://bot-hosting.net/) | Python and Discord bot hosting with free and paid plans. Check memory, storage and renewal limits; the free tier may be too limited for WOSBOT. |
+| [Ikketim.nl](https://ikketim.nl/) | Offers dedicated WOS/KS bot hosting. Free hosting is subject to bot approval; confirm WOSBOT compatibility with the provider. |
+
+These are third-party hosting options, not official WOSBOT partners. Plans and requirements can change. Fresh installations on Bot-Hosting.net and Ikketim.nl have not been independently tested.
 
 Select a Python 3.12 environment. Upload the bootstrap `main.py` into an empty persistent working directory (or use the complete release method). Set the startup command to `python3 main.py --autoupdate`. Configure `BOT_TOKEN` through the host's secret settings if available; otherwise use a private token file. Ensure the host preserves files across restarts, permits dependency installation and outbound network requests. Hosting panel labels vary. This is a general configuration guide, not a verified host-specific installation template.
 
