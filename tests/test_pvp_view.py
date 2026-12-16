@@ -55,3 +55,9 @@ async def test_comparison_owner_only():
     interaction = SimpleNamespace(user=SimpleNamespace(id=8), response=SimpleNamespace(send_message=AsyncMock()))
     assert not await view.interaction_check(interaction)
     interaction.response.send_message.assert_awaited_once()
+
+
+def test_pvp_view_uses_configured_menu_timeout(monkeypatch):
+    monkeypatch.setattr("cogs.pvp_view.menu_timeout", lambda: 720)
+    view = PvpView(object(), 123, 456, 7)
+    assert view.timeout == 720

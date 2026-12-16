@@ -253,12 +253,26 @@ def test_legacy_views_do_not_mix_back_and_home():
         "bot_backup.py", "membership_tracking.py",
     }
     bad = []
+    # Player Inspector and its PvP subview are migrated navigation, not legacy
+    # views. Require both controls explicitly, rather than just exempting them.
+    inspector_views = {
+        ("chief_stalker.py", "CheckRefreshView"),
+        ("pvp_view.py", "PvpView"),
+    }
+    found_inspectors = set()
     for f, cls in VIEWS:
         if f.name in new_navigation_files:
             continue
         texts = _button_texts(cls)
-        if any(_is_home(t) for t in texts) and any(_is_back(t) and not _is_home(t) for t in texts):
+        has_home = any(_is_home(t) for t in texts)
+        has_back = any(_is_back(t) and not _is_home(t) for t in texts)
+        identity = (f.name, cls.name)
+        if identity in inspector_views:
+            found_inspectors.add(identity)
+            assert has_home and has_back, f"{f.name}:{cls.lineno} {cls.name} needs Back and Main Menu"
+        elif has_home and has_back:
             bad.append(f"{f.name}:{cls.lineno} {cls.name}")
+    assert found_inspectors == inspector_views, "expected inspector navigation classes missing"
     assert not bad, "legacy views with both Back and Main Menu:\n  " + "\n  ".join(bad)
 
 

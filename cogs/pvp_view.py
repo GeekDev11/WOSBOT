@@ -9,6 +9,7 @@ from .chief_stalker import (
     freshness, send_report_pages,
 )
 from .player_inspector_reports import fetch_icons, objects
+from .pimp_my_bot import menu_timeout
 from . import pvp_reports as reports
 
 log = logging.getLogger("bot")
@@ -48,7 +49,7 @@ class OpponentModal(discord.ui.Modal, title="Compare Player"):
 
 class PvpView(discord.ui.View):
     def __init__(self, cog, first_id, opponent_id, requester_id, origin=None):
-        super().__init__(timeout=300)
+        super().__init__(timeout=menu_timeout())
         self.cog = cog
         self.chief_id = first_id
         self.opponent_id = opponent_id
