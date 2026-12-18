@@ -137,6 +137,7 @@ def test_pvp_view_uses_configured_menu_timeout(monkeypatch):
     monkeypatch.setattr("cogs.pvp_view.menu_timeout", lambda: 720)
     view = PvpView(object(), 123, 456, 7)
     assert view.timeout == 720
+    assert OpponentPicker(view).timeout == 720
 
 
 @pytest.mark.asyncio

@@ -85,7 +85,7 @@ class OpponentSelect(discord.ui.Select):
 class OpponentPicker(discord.ui.View):
     """Keep the current report in place while searching the same roster as /check."""
     def __init__(self, parent):
-        super().__init__(timeout=min(120, parent.timeout or 120))
+        super().__init__(timeout=menu_timeout())
         self.parent = parent
         self.first_id = parent.chief_id
         self.origin = None
