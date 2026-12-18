@@ -15,36 +15,161 @@ from . import pvp_reports as reports
 log = logging.getLogger("bot")
 
 
+def valid_chief_id(raw):
+    raw = str(raw).strip()
+    return (raw.isascii() and raw.isdecimal() and 1 <= len(raw) <= 16
+            and int(raw) > 0)
+
+
+async def start_comparison(parent, first_id, interaction, raw, picker=None):
+    if interaction.user.id != parent.requester_id:
+        return await interaction.response.send_message("This comparison belongs to another member.", ephemeral=True)
+    if parent.is_finished() or first_id != parent.chief_id or (picker is not None and picker.is_finished()):
+        return await interaction.response.send_message("This profile has changed. Open Compare Player again.", ephemeral=True)
+    if not valid_chief_id(raw):
+        return await interaction.response.send_message("Enter a valid Chief ID.", ephemeral=True)
+    opponent_id = int(raw)
+    if opponent_id == int(first_id):
+        return await interaction.response.send_message("Choose a different player.", ephemeral=True)
+    if getattr(parent, "_pvp_busy", False):
+        return await interaction.response.send_message("A comparison is already being prepared.", ephemeral=True)
+    parent._pvp_busy = True
+    try:
+        await interaction.response.defer()
+        view = PvpView(parent.cog, first_id, opponent_id, parent.requester_id, origin=interaction)
+        if await view.load(interaction):
+            parent.stop()
+            if picker is not None:
+                picker.stop()
+    finally:
+        parent._pvp_busy = False
+
+
 class OpponentModal(discord.ui.Modal, title="Compare Player"):
     opponent = discord.ui.TextInput(label="Opponent Chief ID", placeholder="Enter Chief ID", max_length=16)
 
-    def __init__(self, parent):
+    def __init__(self, parent, picker=None):
         super().__init__()
         self.parent = parent
         self.first_id = parent.chief_id
+        self.picker = picker
 
     async def on_submit(self, interaction):
-        parent = self.parent
-        if interaction.user.id != parent.requester_id:
-            return await interaction.response.send_message("This comparison belongs to another member.", ephemeral=True)
-        if parent.is_finished() or self.first_id != parent.chief_id:
-            return await interaction.response.send_message("This profile has changed. Open Compare Player again.", ephemeral=True)
-        raw = str(self.opponent.value).strip()
-        if not raw.isascii() or not raw.isdecimal() or not (1 <= len(raw) <= 16) or int(raw) <= 0:
-            return await interaction.response.send_message("Enter a valid Chief ID.", ephemeral=True)
-        opponent_id = int(raw)
-        if opponent_id == int(self.first_id):
-            return await interaction.response.send_message("Choose a different player.", ephemeral=True)
-        if getattr(parent, "_pvp_busy", False):
-            return await interaction.response.send_message("A comparison is already being prepared.", ephemeral=True)
-        parent._pvp_busy = True
-        try:
+        await start_comparison(self.parent, self.first_id, interaction,
+                               self.opponent.value, self.picker)
+
+
+class OpponentSearchModal(discord.ui.Modal, title="Search Saved Players"):
+    query = discord.ui.TextInput(label="Player name or Chief ID", placeholder="Enter name or ID", max_length=100)
+
+    def __init__(self, picker):
+        super().__init__()
+        self.picker = picker
+
+    async def on_submit(self, interaction):
+        if await self.picker.interaction_check(interaction):
             await interaction.response.defer()
-            view = PvpView(parent.cog, self.first_id, opponent_id, parent.requester_id, origin=interaction)
-            if await view.load(interaction):
-                parent.stop()
+            await self.picker.show(interaction, str(self.query.value).strip())
+
+
+class OpponentSelect(discord.ui.Select):
+    def __init__(self, picker, options):
+        super().__init__(placeholder="Select saved opponent", options=options, row=0)
+        self.picker = picker
+
+    async def callback(self, interaction):
+        await start_comparison(self.picker.parent, self.picker.first_id,
+                               interaction, self.values[0], self.picker)
+
+
+class OpponentPicker(discord.ui.View):
+    """Keep the current report in place while searching the same roster as /check."""
+    def __init__(self, parent):
+        super().__init__(timeout=min(120, parent.timeout or 120))
+        self.parent = parent
+        self.first_id = parent.chief_id
+        self.origin = None
+        self._searching = False
+
+    async def interaction_check(self, interaction):
+        if interaction.user.id != self.parent.requester_id:
+            await interaction.response.send_message("This comparison belongs to another member.", ephemeral=True)
+            return False
+        if self.is_finished() or self.parent.is_finished() or self.first_id != self.parent.chief_id:
+            await interaction.response.send_message("This profile has changed. Open Compare Player again.", ephemeral=True)
+            return False
+        if self._searching or getattr(self.parent, "_pvp_busy", False):
+            await interaction.response.send_message("Please wait for the current request.", ephemeral=True)
+            return False
+        return True
+
+    async def show(self, interaction, query=""):
+        self._searching = True
+        try:
+            choices = await self.parent.cog.autocomplete_chief_id(interaction, query)
+        except Exception:
+            log.exception("Saved opponent search unavailable")
+            choices = []
         finally:
-            parent._pvp_busy = False
+            self._searching = False
+        if self.is_finished() or self.parent.is_finished() or self.first_id != self.parent.chief_id:
+            return await interaction.followup.send("This profile has changed. Open Compare Player again.", ephemeral=True)
+        options, seen = [], {int(self.first_id)}
+        for choice in choices:
+            raw = str(choice.value)
+            if not valid_chief_id(raw) or int(raw) in seen:
+                continue
+            seen.add(int(raw))
+            name = str(choice.name)
+            suffix = f" ({raw})"
+            if len(name) > 100:
+                name = name.removesuffix(suffix)[:100-len(suffix)] + suffix
+            options.append(discord.SelectOption(label=name, value=raw))
+            if len(options) == 25:
+                break
+        for item in list(self.children):
+            if isinstance(item, OpponentSelect):
+                self.remove_item(item)
+        if options:
+            self.add_item(OpponentSelect(self, options))
+        await interaction.edit_original_response(view=self)
+        self.origin = interaction
+        if query and not options:
+            await interaction.followup.send("No saved players found. Search again or enter a Chief ID.", ephemeral=True)
+
+    @discord.ui.button(label="Search Players", style=discord.ButtonStyle.primary, row=1)
+    async def search(self, interaction, button):
+        await interaction.response.send_modal(OpponentSearchModal(self))
+
+    @discord.ui.button(label="Enter Chief ID", style=discord.ButtonStyle.secondary, row=1)
+    async def manual(self, interaction, button):
+        await interaction.response.send_modal(OpponentModal(self.parent, self))
+
+    @discord.ui.button(label="Back", style=discord.ButtonStyle.secondary, row=1)
+    async def back(self, interaction, button):
+        await interaction.response.edit_message(view=self.parent)
+        self.parent.origin = interaction
+        self.stop()
+
+    async def on_timeout(self):
+        if self.origin is not None and not self.parent.is_finished() and not getattr(self.parent, "_pvp_busy", False):
+            try:
+                await self.origin.edit_original_response(view=self.parent)
+                self.parent.origin = self.origin
+            except discord.HTTPException:
+                pass
+
+
+async def open_opponent_picker(parent, interaction):
+    if getattr(parent, "_pvp_busy", False):
+        return await interaction.response.send_message("Please wait for the current request.", ephemeral=True)
+    parent._pvp_busy = True
+    try:
+        await interaction.response.defer()
+        picker = OpponentPicker(parent)
+        await picker.show(interaction)
+    finally:
+        parent._pvp_busy = False
 
 
 class PvpView(discord.ui.View):
@@ -203,7 +328,7 @@ class PvpView(discord.ui.View):
 
     @discord.ui.button(label="Change Opponent", style=discord.ButtonStyle.primary, row=2)
     async def change(self, interaction, button):
-        await interaction.response.send_modal(OpponentModal(self))
+        await open_opponent_picker(self, interaction)
 
     @discord.ui.button(label="Refresh Both", style=discord.ButtonStyle.secondary, row=2)
     async def refresh(self, interaction, button):

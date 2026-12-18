@@ -360,8 +360,8 @@ class CheckRefreshView(discord.ui.View):
 
     @discord.ui.button(label="Compare Player", style=discord.ButtonStyle.primary, row=1)
     async def compare(self, interaction, button):
-        from .pvp_view import OpponentModal
-        await interaction.response.send_modal(OpponentModal(self))
+        from .pvp_view import open_opponent_picker
+        await open_opponent_picker(self, interaction)
 
     @discord.ui.button(label="Share", style=discord.ButtonStyle.primary, row=2)
     async def share(self, interaction, button):

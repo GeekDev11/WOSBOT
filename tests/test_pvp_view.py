@@ -4,18 +4,90 @@ from unittest.mock import AsyncMock
 import pytest
 
 from cogs.chief_stalker import CheckRefreshView
-from cogs.pvp_view import PvpView, OpponentModal
+from cogs.pvp_view import PvpView, OpponentModal, OpponentPicker, OpponentSelect, OpponentSearchModal, start_comparison
 from cogs.pvp_reports import INCLUDES
 
 
+def picker_interaction(user_id=7):
+    return SimpleNamespace(user=SimpleNamespace(id=user_id),
+        response=SimpleNamespace(defer=AsyncMock(), send_modal=AsyncMock(),
+                                 send_message=AsyncMock(), edit_message=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()), edit_original_response=AsyncMock())
+
+
 @pytest.mark.asyncio
-async def test_compare_button_opens_opponent_modal():
-    view = CheckRefreshView(object(), 123, 7)
-    interaction = SimpleNamespace(response=SimpleNamespace(send_modal=AsyncMock()))
+async def test_compare_button_opens_saved_player_picker():
+    lookup = AsyncMock(return_value=[
+        SimpleNamespace(name="Self (123)", value="123"),
+        SimpleNamespace(name="Sahin (456)", value="456"),
+        SimpleNamespace(name="Duplicate (456)", value="456"),
+        SimpleNamespace(name="Invalid", value="bad"),
+    ])
+    view = CheckRefreshView(SimpleNamespace(autocomplete_chief_id=lookup), 123, 7)
+    interaction = picker_interaction()
     await view.compare.callback(interaction)
+    lookup.assert_awaited_once_with(interaction, "")
+    picker = interaction.edit_original_response.await_args.kwargs["view"]
+    assert isinstance(picker, OpponentPicker)
+    assert picker.first_id == 123
+    select = next(item for item in picker.children if isinstance(item, OpponentSelect))
+    assert [(o.label, o.value) for o in select.options] == [("Sahin (456)", "456")]
+    await picker.manual.callback(interaction)
     modal = interaction.response.send_modal.await_args.args[0]
     assert isinstance(modal, OpponentModal)
     assert modal.first_id == 123
+    assert modal.picker is picker
+    await picker.search.callback(interaction)
+    assert isinstance(interaction.response.send_modal.await_args.args[0], OpponentSearchModal)
+    await picker.back.callback(interaction)
+    interaction.response.edit_message.assert_awaited_once_with(view=view)
+    assert picker.is_finished()
+    assert not view.is_finished()
+
+
+@pytest.mark.asyncio
+async def test_opponent_search_uses_same_autocomplete_and_preserves_manual_entry():
+    lookup = AsyncMock(return_value=[SimpleNamespace(name="Snowryja (456)", value="456")])
+    parent = PvpView(SimpleNamespace(autocomplete_chief_id=lookup), 123, 789, 7)
+    picker = OpponentPicker(parent)
+    interaction = picker_interaction()
+    await picker.show(interaction, "snow")
+    lookup.assert_awaited_once_with(interaction, "snow")
+    assert any(isinstance(item, OpponentSelect) for item in picker.children)
+    lookup.return_value = []
+    await picker.show(interaction, "no match")
+    assert not any(isinstance(item, OpponentSelect) for item in picker.children)
+    assert picker.manual in picker.children
+    interaction.followup.send.assert_awaited_once()
+    assert not await picker.interaction_check(picker_interaction(8))
+
+
+@pytest.mark.asyncio
+async def test_saved_opponent_selection_uses_same_comparison_flow(monkeypatch):
+    parent = CheckRefreshView(object(), 123, 7)
+    picker = OpponentPicker(parent)
+    interaction = picker_interaction()
+    load = AsyncMock(return_value=True)
+    monkeypatch.setattr(PvpView, "load", load)
+    await start_comparison(parent, 123, interaction, "456", picker)
+    load.assert_awaited_once_with(interaction)
+    assert parent.is_finished()
+    assert picker.is_finished()
+
+
+@pytest.mark.asyncio
+async def test_stale_picker_and_same_player_cannot_start_comparison(monkeypatch):
+    parent = CheckRefreshView(object(), 123, 7)
+    picker = OpponentPicker(parent)
+    interaction = picker_interaction()
+    load = AsyncMock()
+    monkeypatch.setattr(PvpView, "load", load)
+    await start_comparison(parent, 123, interaction, "123", picker)
+    interaction.response.send_message.assert_awaited_once()
+    picker.stop()
+    await start_comparison(parent, 123, interaction, "456", picker)
+    load.assert_not_awaited()
+    assert not parent.is_finished()
 
 
 @pytest.mark.asyncio
