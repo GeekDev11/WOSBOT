@@ -435,3 +435,33 @@ async def test_check_timeout_removes_controls():
     assert edits == [{"view": None}]
     assert "Close" in {button.label for button in view.children}
 
+
+
+@pytest.mark.asyncio
+async def test_detailed_fetches_official_power_stats_and_preserves_in_place_navigation(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from cogs.chief_stalker import CheckRefreshView
+    import cogs.chief_stalker as inspector
+    import cogs.player_inspector_reports as reports
+
+    profile = {"player": {"nick_name": "Test", "power": 1120000000}}
+    stats = {"stats": {"troop_power": {"value": 765300000, "rank": 47}}, "age_seconds": 420}
+    cog = SimpleNamespace(get_player=AsyncMock(return_value=(profile, None)),
+                          get_player_stats=AsyncMock(return_value=(stats, None)))
+    view = CheckRefreshView(cog, 149980572, 7)
+    interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
+                                  followup=SimpleNamespace(send=AsyncMock()))
+    rendered = []
+    def render(payload, subtitle):
+        rendered.extend(reports.detailed_rows(payload))
+        return [b"image"]
+    monkeypatch.setattr(reports, "detailed_pngs", render)
+    send = AsyncMock()
+    monkeypatch.setattr(inspector, "send_report_pages", send)
+    await view.detailed.callback(interaction)
+    cog.get_player_stats.assert_awaited_once_with(149980572)
+    assert ("Troop Power", "765,300,000", "47") in rendered
+    assert "power_stats_response" not in profile
+    send.assert_awaited_once_with(interaction, [b"image"], "detailed", inspector=view)
+    interaction.followup.send.assert_not_awaited()

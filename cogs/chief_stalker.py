@@ -478,7 +478,15 @@ class CheckRefreshView(discord.ui.View):
         if error:
             await interaction.followup.send(error, ephemeral=True)
             return
-        from .player_inspector_reports import detailed_pngs
+        from .player_inspector_reports import detailed_pngs, detailed_power_note
+        try:
+            stats, stats_error = await self.cog.get_player_stats(self.chief_id)
+            if not stats_error and isinstance(stats, dict) and stats.get("ok") is not False:
+                payload = {**payload, "power_stats_response": stats}
+        except Exception:
+            # A pending or failed optional breakdown must not hide profile ranks.
+            import logging
+            logging.getLogger("bot").exception("Detailed player power stats unavailable")
         try:
             pages = await asyncio.to_thread(detailed_pngs, payload, report_subtitle(payload, self.chief_id))
             await send_report_pages(interaction, pages, "detailed", inspector=self)
@@ -488,6 +496,7 @@ class CheckRefreshView(discord.ui.View):
             embeds = []
             for start in range(0, max(1, len(rows)), 20):
                 embed = discord.Embed(title="Detailed")
+                embed.set_footer(text=detailed_power_note(payload))
                 for name, value, rank in rows[start:start+20]:
                     embed.add_field(name=name[:256], value=(value + (f" · Rank {rank}" if rank else ""))[:1024] or "—", inline=False)
                 embeds.append(embed)

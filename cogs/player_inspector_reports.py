@@ -281,23 +281,24 @@ def arena_png(heroes,subtitle,fetched):
     return wc._combine([header,heading,row,wc._footer()])
 
 def detailed_rows(payload):
+    # Use the same canonical metrics, aliases and rank/value parsing as PvP.
+    from .player_stats import METRICS, mapping, metric
     rows=[]
-    player = payload.get("player")
-    if not isinstance(player,dict):
-        player={}
-    ranks = payload.get("ranks")
-    if not isinstance(ranks,dict):
-        ranks={}
+    player = mapping(payload.get("player"))
+    ranks = mapping(payload.get("ranks"))
     seen=set()
     def add(name,value,rank=None):
         key=normalize(name)
         if value is not None and key not in seen:
             seen.add(key)
             rows.append((str(name),val(value),val(rank)))
-    for key,label in (("power","Power"),("kills","Kills"),("furnace_level","Furnace"),
-                      ("migrant_score","Migrant Score"),("labyrinth","Labyrinth")):
-        rankkey="furnace_rank" if key=="furnace_level" else key.replace("_score","")+"_rank"
-        add(label,ranks.get(key,player.get(key)),ranks.get(rankkey))
+    for spec in METRICS:
+        label, *aliases = spec
+        value, rank = metric(payload, spec)
+        add(label, value if value is not None else "Not reported", rank)
+        seen.update(normalize(alias) for alias in aliases)
+    add("Furnace", ranks.get("furnace_level", player.get("furnace_level")), ranks.get("furnace_rank"))
+    seen.add(normalize("Furnace Level"))
     for entry in objects(ranks.get("leaderboards")):
         if entry.get("name"):
             add(entry["name"],entry.get("value"),entry.get("state_rank"))
@@ -316,10 +317,24 @@ def detailed_rows(payload):
             add(str(troop["type"]).capitalize()," · ".join(text))
     return rows
 
+
+def detailed_power_note(payload):
+    from .player_stats import mapping, numeric
+    response = mapping(payload.get("power_stats_response"))
+    if not isinstance(response.get("stats"), dict):
+        return "Power breakdown unavailable · try Detailed again later"
+    age = response.get("age_seconds")
+    if not numeric(age):
+        return "Power breakdown · snapshot age unknown"
+    mins = round(age / 60)
+    hours, minutes = divmod(mins, 60)
+    return f"Power breakdown · recorded {hours}h {minutes}m ago" if hours else f"Power breakdown · recorded {minutes}m ago"
+
+
 def detailed_pngs(payload,subtitle):
     rows = detailed_rows(payload)
     columns=(("Statistic",65,410,"lm"),("Value",760,270,"rm"),("Rank",950,150,"rm"))
-    return [wc.report_table_png("Detailed",subtitle,columns,rows[i:i+20])
+    return [wc.report_table_png("Detailed",subtitle,columns,rows[i:i+20], footer=detailed_power_note(payload))
             for i in range(0,len(rows),20)] or [wc.report_table_png("Detailed",subtitle,columns,[])]
 
 def chief_rows(items):
