@@ -1597,3 +1597,19 @@ def test_legacy_false_hero_changes_and_metadata_are_hidden():
             (1, "A", "heroes[1:Gregory].icon", "a", "b"),
             (1, "A", "chief_gear[0].id", 1, 2)]
     assert sync.clean_report_rows(rows) == [rows[2]]
+
+
+@pytest.mark.asyncio
+async def test_power_stats_uses_official_endpoint_and_shared_fetch(monkeypatch):
+    from unittest.mock import AsyncMock
+    fetch = AsyncMock(return_value=sync.FetchResult(200, {"stats": {}}))
+    monkeypatch.setattr(sync, "_fetch_player_url", fetch)
+    profile = _profile(base_url="https://api.whiteoutstats.com")
+    session = object()
+    result = await sync.fetch_player_stats(session, profile, "key", 123)
+    assert result.status == 200
+    fetch.assert_awaited_once_with(session, profile, "key", "https://api.whiteoutstats.com/v1/players/123/stats?wait=20")
+    fetch.reset_mock()
+    other = _profile(base_url="https://api.example.com")
+    assert (await sync.fetch_player_stats(session, other, "key", 123)).status == 404
+    fetch.assert_not_awaited()

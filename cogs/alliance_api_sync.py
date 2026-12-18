@@ -206,11 +206,23 @@ def player_url(profile: dict, fid) -> str:
 
 
 async def fetch_player(session: aiohttp.ClientSession, profile: dict, key: str, fid) -> FetchResult:
+    return await _fetch_player_url(session, profile, key, player_url(profile, fid))
+
+
+async def fetch_player_stats(session: aiohttp.ClientSession, profile: dict, key: str, fid) -> FetchResult:
+    """Power breakdown endpoint; never send credentials to a different provider."""
+    if urlsplit(str(profile.get("base_url") or "")).hostname != "api.whiteoutstats.com":
+        return FetchResult(404)
+    url = f"https://api.whiteoutstats.com/v1/players/{int(fid)}/stats?wait=20"
+    return await _fetch_player_url(session, profile, key, url)
+
+
+async def _fetch_player_url(session: aiohttp.ClientSession, profile: dict, key: str, url: str) -> FetchResult:
     headers = {"Accept": "application/json"}
     if key:
         headers[profile["auth_header"]] = key
     try:
-        async with session.get(player_url(profile, fid), headers=headers, timeout=REQUEST_TIMEOUT) as response:
+        async with session.get(url, headers=headers, timeout=REQUEST_TIMEOUT) as response:
             if response.status == 429:
                 return FetchResult(429, retry_after=rate_limit_delay(response))
             if response.status != 200:

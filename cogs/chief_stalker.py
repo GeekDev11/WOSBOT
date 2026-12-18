@@ -541,6 +541,23 @@ class ChiefStalker(commands.Cog):
             return None, "The API returned no usable JSON object."
         return answer.payload, None
 
+    async def get_player_stats(self, chief_id):
+        """Optional official power stats, using the existing connection and quota."""
+        profile, key = await asyncio.to_thread(sync.load_connection)
+        if not key or not sync.api_available(profile):
+            return None, "Player Sync unavailable"
+        if urlsplit(str(profile.get("base_url") or "")).hostname != "api.whiteoutstats.com":
+            return None, "Power stats unavailable for this provider"
+        existing = self.bot.get_cog("AllianceApiSync")
+        if existing is None or not await sync._take_slot(profile):
+            return None, "Player Sync or request quota unavailable"
+        answer = await sync.fetch_player_stats(existing.session(), profile, key, chief_id)
+        if answer.status != 200:
+            return None, describe_error(answer.status)
+        if not isinstance(answer.payload, dict) or answer.payload.get("ok") is False:
+            return None, "Power stats unavailable"
+        return answer.payload, None
+
     async def save_observation(self, chief_id, payload):
         """Store distinct provider snapshots for the unified /check inspector."""
         from .wos_player_history import store_player

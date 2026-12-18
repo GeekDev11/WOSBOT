@@ -28,6 +28,14 @@ METRICS = (
     ("Exploration Stage", "rebel_conquest", "exploration_stage", "exploration"),
     ("Island Prosperity", "island_prosperity"),
 )
+# Official /v1/players/{id}/stats uses a separate nested value/rank object.
+POWER_STATS = {
+    "Building Power": "building_power", "Troop Power": "troop_power",
+    "Hero Power": "hero_power", "Hero Gear Power": "hero_gear_power",
+    "Hero Total Power": "hero_total_power", "Chief Gear Power": "chief_gear_power",
+    "Chief Charm Power": "chief_charm_power", "Tech Power": "research_power",
+    "Pet Power": "pet_power", "Expert Power": "expert_power",
+}
 LABYRINTH = tuple((label, label.lower().replace(" ", "_")) for label in (
     "Land of Heroes", "Cave of Monsters", "Charm Mine",
     "Research Center", "Gear Forge", "Gaia Heart",
@@ -47,6 +55,12 @@ def numeric(value):
 def metric(payload, spec):
     label, *keys = spec
     aliases = {normalize(k) for k in (label, *keys)}
+    stats = mapping(mapping(payload.get("power_stats_response")).get("stats"))
+    stats_key = POWER_STATS.get(label)
+    if stats_key in stats:
+        item = mapping(stats[stats_key])
+        # Explicit null is not a zero and must not be inferred from unrelated power.
+        return (item["value"], item.get("rank")) if numeric(item.get("value")) else (None, None)
     ranks = mapping(payload.get("ranks"))
     player = mapping(payload.get("player"))
     for entry in objects(ranks.get("leaderboards")):
@@ -68,14 +82,17 @@ def comparison_rows(first, second, specs=METRICS):
     return [(spec[0], metric(first, spec), metric(second, spec)) for spec in specs]
 
 
-def difference(a, b):
+def difference(a, b, absolute=False):
     if not (numeric(a) and numeric(b)):
         return "Not comparable", wc.MUTED
     if a == b:
         return "Equal", wc.MUTED
     color = wc.BLUE if a > b else wc.RED
     low, high = sorted((a, b))
-    return (f"+{(high-low)/low*100:,.1f}%" if low else f"+{high:,.0f}"), color
+    if absolute or not low:
+        return f"+{high-low:,.0f}", color
+    pct = (high-low)/low*100
+    return (f"+{pct:,.1f}%" if pct >= .05 else "<0.1%"), color
 
 
 def player_name(payload, fid):
@@ -86,7 +103,7 @@ def state(payload):
     return mapping(payload.get("player")).get("kid")
 
 
-def identity(payload, fid, age):
+def identity(payload, fid, age, power_age=None):
     p = mapping(payload.get("player"))
     a = mapping(p.get("alliance"))
     tag = a.get("abbr") or p.get("alliance_abbr")
@@ -94,15 +111,15 @@ def identity(payload, fid, age):
         player_name(payload, fid),
         " · ".join(filter(None, (f"[{tag}]" if tag else "", f"State {state(payload)}" if state(payload) is not None else "State unknown"))),
         f"Chief {fid} · {age}",
-    )
+    ) + ((power_age,) if power_age else ())
 
 
 def header(title, identities):
     art = wc._art("overview").crop((0, 0, wc.W, 218))
     wc._text(art, title, 512, 158, 335, size=48, title=True, minimum=24)
-    row = wc._plain_row(122)
+    row = wc._plain_row(150 if any(len(info) > 3 for info in identities) else 122)
     for x, color, info in zip((270, 754), (wc.BLUE, wc.RED), identities):
-        for y, text, size in zip((27, 63, 96), info, (34, 25, 21)):
+        for y, text, size in zip((27, 63, 96, 125), info, (34, 25, 21, 19)):
             wc._text(row, text, x, y, 430, size=size, minimum=15, color=color, bold=y == 27)
     return [art, row]
 
@@ -124,7 +141,7 @@ def stats_png(title, rows, identities, states):
             if type(rank) is int and rank > 0:
                 rank_text = f"#{rank} in State {sid}" if sid is not None else f"State rank #{rank}"
                 wc._text(row, rank_text, x, 82, 375, size=21, color=wc.MUTED, anchor=anchor)
-        delta, color = difference(a, b)
+        delta, color = difference(a, b, absolute=title == "Labyrinth")
         wc._text(row, delta, 512, 57, 195, size=23, color=color, bold=True)
         wc._painted_bar(row, (75, 101, 949, 115), a, b)
         parts.append(row)

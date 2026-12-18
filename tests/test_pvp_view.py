@@ -22,12 +22,16 @@ async def test_compare_button_opens_opponent_modal():
 async def test_load_reuses_api_and_overview_and_hides_private_gear():
     a = {"player": {"nick_name": "A"}, "chief_gear": {"hidden": True}}
     b = {"player": {"nick_name": "B"}, "chief_gear": {"hidden": True}}
-    cog = SimpleNamespace(get_player=AsyncMock(side_effect=[(a, None), (b, None)]))
+    stats_a = {"stats": {"hero_power": {"value": 100, "rank": 5}}}
+    stats_b = {"stats": {"hero_power": {"value": 200, "rank": 2}}}
+    cog = SimpleNamespace(get_player=AsyncMock(side_effect=[(a, None), (b, None)]),
+                          get_player_stats=AsyncMock(side_effect=[(stats_a, None), (stats_b, None)]))
     view = PvpView(cog, 123, 456, 7)
     view.render = AsyncMock()
     interaction = SimpleNamespace(followup=SimpleNamespace(send=AsyncMock()))
     assert await view.load(interaction)
-    assert view.snapshots == (a, b)
+    assert view.snapshots == ({**a, "power_stats_response": stats_a}, {**b, "power_stats_response": stats_b})
+    assert [call.args[0] for call in cog.get_player_stats.await_args_list] == [123, 456]
     assert view.gear not in view.children
     view.render.assert_awaited_once_with(interaction, "overview")
     assert [call.args[0] for call in cog.get_player.await_args_list] == [123, 456]
@@ -61,3 +65,18 @@ def test_pvp_view_uses_configured_menu_timeout(monkeypatch):
     monkeypatch.setattr("cogs.pvp_view.menu_timeout", lambda: 720)
     view = PvpView(object(), 123, 456, 7)
     assert view.timeout == 720
+
+
+@pytest.mark.asyncio
+async def test_pending_power_stats_preserves_profile_and_other_player_stats():
+    a = {"player": {"nick_name": "A"}}
+    b = {"player": {"nick_name": "B"}}
+    stats_b = {"stats": {"expert_power": {"value": 500, "rank": 11}}}
+    cog = SimpleNamespace(get_player=AsyncMock(side_effect=[(a, None), (b, None)]),
+                          get_player_stats=AsyncMock(side_effect=[(None, "Pending"), (stats_b, None)]))
+    view = PvpView(cog, 123, 456, 7)
+    view.render = AsyncMock()
+    interaction = SimpleNamespace(followup=SimpleNamespace(send=AsyncMock()))
+    assert await view.load(interaction)
+    assert view.snapshots == (a, {**b, "power_stats_response": stats_b})
+    view.render.assert_awaited_once_with(interaction, "overview")

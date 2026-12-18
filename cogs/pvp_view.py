@@ -94,6 +94,15 @@ class PvpView(discord.ui.View):
                     await interaction.followup.send(f"Chief {fid}: {error or 'No player data reported.'}", ephemeral=True)
                     return False
                 snapshots.append(payload)
+            # Profile ranks alone do not include the full power breakdown.
+            # Keep successful profile data usable if the stats request is pending or fails.
+            for index, fid in enumerate((self.chief_id, self.opponent_id)):
+                try:
+                    stats, error = await self.cog.get_player_stats(fid)
+                    if not error and isinstance(stats, dict) and stats.get("ok") is not False:
+                        snapshots[index] = {**snapshots[index], "power_stats_response": stats}
+                except Exception:
+                    log.exception("Power stats unavailable for PvP Chief %s", fid)
             self.snapshots = tuple(snapshots)
             self.icons = None
             self.set_gear_visible(any(chief_equipment(p)[0] for p in snapshots))
@@ -109,7 +118,14 @@ class PvpView(discord.ui.View):
     async def render(self, interaction, section):
         a, b = self.snapshots
         ids = self.chief_id, self.opponent_id
-        identities = tuple(reports.identity(p, fid, freshness(p)) for p, fid in zip((a, b), ids))
+        def power_age(payload):
+            stats = payload.get("power_stats_response")
+            if not isinstance(stats, dict) or not isinstance(stats.get("stats"), dict):
+                return "Power stats not available"
+            return "Power stats · " + freshness(stats)
+        identities = tuple(reports.identity(p, fid, freshness(p),
+                                            power_age(p) if section == "overview" else None)
+                           for p, fid in zip((a, b), ids))
         if section in ("overview", "labyrinth"):
             rows = reports.comparison_rows(a, b, reports.METRICS if section == "overview" else reports.LABYRINTH)
             title = "PvP Comparison" if section == "overview" else "Labyrinth"

@@ -66,3 +66,20 @@ def test_watercolor_renderers_return_pngs():
     png = pvp.arena_comparison_png(heroes, heroes, identities, {})
     with Image.open(io.BytesIO(png)) as image:
         assert image.width == 2048
+
+
+def test_official_power_stats_values_and_ranks():
+    stats = {key: {"value": n, "rank": n+1}
+             for n, key in enumerate(pvp.POWER_STATS.values(), 1)}
+    payload = {"player": {"power": 1234}, "power_stats_response": {"stats": stats}}
+    for label, key in pvp.POWER_STATS.items():
+        spec = next(s for s in pvp.METRICS if s[0] == label)
+        assert pvp.metric(payload, spec) == (stats[key]["value"], stats[key]["rank"])
+    stats["expert_power"] = None
+    assert pvp.metric(payload, next(s for s in pvp.METRICS if s[0] == "Expert Power")) == (None, None)
+
+
+def test_small_and_labyrinth_differences_are_not_rounded_to_zero():
+    assert pvp.difference(10509, 10514) == ("<0.1%", pvp.wc.RED)
+    assert pvp.difference(10509, 10514, absolute=True) == ("+5", pvp.wc.RED)
+    assert pvp.difference(40239, 40224, absolute=True) == ("+15", pvp.wc.BLUE)
