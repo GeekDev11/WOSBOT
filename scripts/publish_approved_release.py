@@ -76,6 +76,13 @@ def eligible_run(runs, sha):
     )
 
 
+def release_body(notes, message):
+    """Honor an explicit concise-note request without changing publish eligibility."""
+    if "[release-notes:minor-fixes]" in message:
+        return "Minor fixes"
+    return "\n".join(notes)
+
+
 def main():
     branch = api("/branches/" + BRANCH)
     sha = branch["commit"]["sha"]
@@ -134,7 +141,7 @@ def main():
         if comparison["status"] != "ahead":
             raise ValueError("New release is not ahead of previous release")
         commits = comparison.get("commits", [])
-        notes.extend("- " + re.sub(r"\[(?:publish-approved|release:[0-9.]+)\]", "",
+        notes.extend("- " + re.sub(r"\[(?:publish-approved|release:[0-9.]+|release-notes:minor-fixes)\]", "",
                                       c["commit"]["message"].splitlines()[0]).strip()[:160]
                      for c in commits[-25:])
     else:
@@ -146,7 +153,7 @@ def main():
         "tag_name": tag,
         "target_commitish": sha,
         "name": "WOSBOT " + version,
-        "body": "\n".join(notes),
+        "body": release_body(notes, commit["commit"]["message"]),
         "draft": False,
         "prerelease": False,
         "make_latest": "true",

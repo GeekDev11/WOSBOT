@@ -26,3 +26,10 @@ def test_requested_next_series():
     for invalid in ((2, 3, 0, 14), (2, 3, 1, 1), (2, 3, 2, 0), (2, 4, 0, 0)):
         with pytest.raises(ValueError):
             next_version(previous, invalid)
+
+
+def test_minor_fixes_note_requires_explicit_marker():
+    from scripts.publish_approved_release import release_body
+    notes = ["Automated stable release", "- Fix player stats"]
+    assert release_body(notes, "Minor fixes [publish-approved] [release-notes:minor-fixes]") == "Minor fixes"
+    assert release_body(notes, "Normal update [publish-approved]") == "\n".join(notes)
